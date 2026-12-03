@@ -15,11 +15,9 @@ RUN pacman -Syu --noconfirm && \
     lld \
     python \
     curl \
-    wget \
     zip \
     unzip \
     tar \
-    mono \
     buildcache-git \
     vulkan-icd-loader \
     vulkan-swrast \
