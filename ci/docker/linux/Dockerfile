@@ -18,13 +18,19 @@ RUN pacman -Syu --noconfirm && \
     zip \
     unzip \
     tar \
-    buildcache-git \
     vulkan-icd-loader \
     vulkan-swrast \
     vulkan-validation-layers \
     shaderc \
     wayland \
     libxkbcommon
+
+# our fork of buildcache: correct precompiled headers of gcc and clang
+#TEMP back to the package when upstream has the fix
+ARG BUILDCACHE_URL=https://github.com/codethinki/buildcache/releases/download/v0.33.2-cth.1
+RUN curl -fsSL $BUILDCACHE_URL/buildcache-linux-amd64.tar.gz | tar -xz -C /opt && \
+    ln -s /opt/buildcache/bin/buildcache /usr/local/bin/buildcache && \
+    buildcache --version
 
 # the tests run on lavapipe, also if another driver is installed
 ENV VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
