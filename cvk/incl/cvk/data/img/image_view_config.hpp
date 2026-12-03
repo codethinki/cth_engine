@@ -3,8 +3,6 @@
 
 #include <volk.h>
 
-#include <cth/io/log.hpp>
-
 
 namespace cvk {
 /**
@@ -104,35 +102,7 @@ struct ImageViewConfig {
 
 namespace cvk {
 constexpr void ImageViewConfig::debug_check(ImageViewConfig const& config, Image const& image) {
-    Image::debug_check(image);
-    CTH_CRITICAL(
-        config.baseMipLevel >= image.mipLevels(),
-        "base mip level must lie in the image, got {} of {}",
-        config.baseMipLevel,
-        image.mipLevels()
-    ) {}
-    CTH_CRITICAL(
-        config.mipLevels != VK_REMAINING_MIP_LEVELS && config.mipLevels > image.mipLevels() - config
-        .
-        baseMipLevel,
-        "mip levels must lie in the image, got {} + {} of {}",
-        config.baseMipLevel,
-        config.mipLevels,
-        image.mipLevels()
-    ) {}
-    CTH_CRITICAL(
-        config.baseArrayLayer >= image.arrayLayers(),
-        "base array layer must lie in the image, got {} of {}",
-        config.baseArrayLayer,
-        image.arrayLayers()
-    ) {}
-    CTH_CRITICAL(
-        config.arrayLayers != VK_REMAINING_ARRAY_LAYERS
-        && config.arrayLayers > image.arrayLayers() - config.baseArrayLayer,
-        "array layers must lie in the image, got {} + {} of {}",
-        config.baseArrayLayer,
-        config.arrayLayers,
-        image.arrayLayers()
-    ) {}
+    Image::debug_check_mip_range(image, config.baseMipLevel, config.mipLevels);
+    Image::debug_check_layer_range(image, config.baseArrayLayer, config.arrayLayers);
 }
 }

@@ -18,7 +18,6 @@ Queue::Queue(QueueFamilyProperties familyProperties, State const& state) : _fami
     _queueIndex{state.queueIndex} {}
 
 void Queue::submit(span<SubmitInfo const> infos, Fence const* fencePtr) const {
-    debug_check(*this);
     if(fencePtr != nullptr)
         Fence::debug_check(*fencePtr);
 
@@ -40,15 +39,15 @@ void Queue::submit(span<SubmitInfo const> infos, Fence const* fencePtr) const {
     for(auto const& info : infos) {
         auto const* const waits = semaphores.data() + semaphores.size();
         for(auto const& wait : info.waits)
-            semaphores.push_back(wait_submit_info(wait));
+            semaphores.push_back(wait.waitInfo());
 
         auto const* const signals = semaphores.data() + semaphores.size();
         for(auto const& signal : info.signals)
-            semaphores.push_back(signal_submit_info(signal));
+            semaphores.push_back(signal.signalInfo());
 
         auto const* const buffers = cmdBuffers.data() + cmdBuffers.size();
         for(PrimaryCmdBuffer const& cmdBuffer : info.cmdBuffers)
-            cmdBuffers.push_back(cmd_buffer_submit_info(cmdBuffer));
+            cmdBuffers.push_back(cmdBuffer.submitInfo());
 
         submits.push_back(
             VkSubmitInfo2{
@@ -65,22 +64,11 @@ void Queue::submit(span<SubmitInfo const> infos, Fence const* fencePtr) const {
         );
     }
 
-    auto const result = _functionsPtr->vkQueueSubmit2(
-        _handle.get(),
-        static_cast<uint32_t>(submits.size()),
-        submits.data(),
-        fencePtr != nullptr ? fencePtr->get() : VK_NULL_HANDLE
-    );
-
-    CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to submit to queue") {}
+    rawSubmit(submits, fencePtr != nullptr ? fencePtr->get() : VK_NULL_HANDLE);
 }
 
 void Queue::rawSubmit(VkSubmitInfo2 const& submitInfo, VkFence vkFence) const {
-    debug_check(*this);
-
-    auto const result = _functionsPtr->vkQueueSubmit2(_handle.get(), 1, &submitInfo, vkFence);
-
-    CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to submit to queue") {}
+    rawSubmit(span{&submitInfo, 1}, vkFence);
 }
 
 VkResult Queue::rawPresent(VkPresentInfoKHR const& presentInfo) const {
@@ -103,5 +91,18 @@ void Queue::waitIdle() const {
     auto const result = _functionsPtr->vkQueueWaitIdle(_handle.get());
 
     CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to wait for queue") {}
+}
+
+void Queue::rawSubmit(span<VkSubmitInfo2 const> submitInfos, VkFence vkFence) const {
+    debug_check(*this);
+
+    auto const result = _functionsPtr->vkQueueSubmit2(
+        _handle.get(),
+        static_cast<uint32_t>(submitInfos.size()),
+        submitInfos.data(),
+        vkFence
+    );
+
+    CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to submit to queue") {}
 }
 }

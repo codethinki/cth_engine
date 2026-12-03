@@ -101,6 +101,27 @@ public:
     }
 
     /**
+     * @return the mip levels of the view
+     */
+    [[nodiscard]] constexpr uint32_t mipLevels() const {
+        return _image->mipCount(_config.baseMipLevel, _config.mipLevels);
+    }
+
+    /**
+     * @return extent of the first mip level of the view
+     */
+    [[nodiscard]] constexpr VkExtent2D extent() const {
+        return mip_extent(_image->extent(), _config.baseMipLevel);
+    }
+
+    /**
+     * @return the first mip levels of the views are the same mip level of one image
+     */
+    [[nodiscard]] constexpr bool sameMipLevel(ImageView const& other) const {
+        return &image() == &other.image() && _config.baseMipLevel == other._config.baseMipLevel;
+    }
+
+    /**
      * @return the layers of the view
      */
     [[nodiscard]] constexpr uint32_t arrayLayers() const { return _config.layerCount(*_image); }

@@ -3,6 +3,8 @@
 #include "cvk/base/core.hpp"
 #include "cvk/utility/vk_exceptions.hpp"
 
+#include <vulkan/vk_enum_string_helper.h>
+
 
 namespace cvk {
 BasePipeline::BasePipeline(Core const& core, VkPipelineBindPoint bindPoint) : _handle{core},
@@ -37,49 +39,11 @@ void destroy(DeviceTable table, VkPipeline vkPipeline) {
 }
 
 void BasePipeline::create(VkGraphicsPipelineCreateInfo const& info) {
-    Core::debug_check(core());
-
-    optDestroy();
-
-    VkPipeline ptr = VK_NULL_HANDLE;
-    auto const result = core().functions()->vkCreateGraphicsPipelines(
-        core().vkDevice(),
-        VK_NULL_HANDLE,
-        1,
-        &info,
-        nullptr,
-        &ptr
-    );
-
-    CTH_STABLE_ERR(result != VK_SUCCESS, "failed to create graphics pipeline") {
-        forget();
-        throw cvk::vk_result_exception{result, details->exception()};
-    }
-
-    _handle.reset(ptr, core());
+    create(&VolkDeviceTable::vkCreateGraphicsPipelines, info);
 }
 
 void BasePipeline::create(VkComputePipelineCreateInfo const& info) {
-    Core::debug_check(core());
-
-    optDestroy();
-
-    VkPipeline ptr = VK_NULL_HANDLE;
-    auto const result = core().functions()->vkCreateComputePipelines(
-        core().vkDevice(),
-        VK_NULL_HANDLE,
-        1,
-        &info,
-        nullptr,
-        &ptr
-    );
-
-    CTH_STABLE_ERR(result != VK_SUCCESS, "failed to create compute pipeline") {
-        forget();
-        throw cvk::vk_result_exception{result, details->exception()};
-    }
-
-    _handle.reset(ptr, core());
+    create(&VolkDeviceTable::vkCreateComputePipelines, info);
 }
 
 BasePipeline::MappedStages BasePipeline::mapStages(
@@ -103,6 +67,34 @@ BasePipeline::MappedStages BasePipeline::mapStages(
         stage.pNext = &mappingInfo;
     }
     return mapped;
+}
+
+template<class Create, class Info>
+void BasePipeline::create(Create VolkDeviceTable::* createPtr, Info const& info) {
+    Core::debug_check(core());
+
+    optDestroy();
+
+    VkPipeline ptr = VK_NULL_HANDLE;
+    auto const result = (core().functions()->*createPtr)(
+        core().vkDevice(),
+        VK_NULL_HANDLE,
+        1,
+        &info,
+        nullptr,
+        &ptr
+    );
+
+    CTH_STABLE_ERR(
+        result != VK_SUCCESS,
+        "failed to create pipeline, {}",
+        string_VkPipelineBindPoint(_bindPoint)
+    ) {
+        forget();
+        throw cvk::vk_result_exception{result, details->exception()};
+    }
+
+    _handle.reset(ptr, core());
 }
 
 void BasePipeline::forget() {}

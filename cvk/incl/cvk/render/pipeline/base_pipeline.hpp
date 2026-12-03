@@ -121,6 +121,9 @@ protected:
     }
 
 private:
+    template<class Create, class Info>
+    void create(Create VolkDeviceTable::* createPtr, Info const&);
+
     void forget();
 
     core_handle<VkPipeline> _handle;

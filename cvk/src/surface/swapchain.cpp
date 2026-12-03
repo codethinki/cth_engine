@@ -116,11 +116,7 @@ void Swapchain::create(VkExtent2D extent, Swapchain const* oldSwapchainPtr) {
 void Swapchain::destroy() {
     debug_check(*this);
 
-    // the teardown order of the members: the images release, the swapchain destroys them
-    _presentFences.clear();
-    _presentSemaphores.clear();
-    _views.clear();
-    _images.clear();
+    destroyImages();
     _handle.reset();
 
     forget();
@@ -129,10 +125,7 @@ void Swapchain::destroy() {
 Swapchain::State Swapchain::release() {
     debug_check(*this);
 
-    _presentFences.clear();
-    _presentSemaphores.clear();
-    _views.clear();
-    _images.clear();
+    destroyImages();
 
     State const state{
         .vkSwapchain = _handle.release(),
@@ -289,6 +282,14 @@ void Swapchain::createImages() {
             constants::OS_FENCE_HANDLE_TYPE
         );
     }
+}
+
+void Swapchain::destroyImages() {
+    // the teardown order of the members: the images release, the swapchain destroys them
+    _presentFences.clear();
+    _presentSemaphores.clear();
+    _views.clear();
+    _images.clear();
 }
 
 void Swapchain::forget() {

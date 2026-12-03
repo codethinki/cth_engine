@@ -157,6 +157,13 @@ struct RenderingAttachment {
      * @pre `!= VK_RESOLVE_MODE_NONE` if `RenderingAttachment::resolveViewPtr`
      */
     VkResolveModeFlagBits resolveMode = VK_RESOLVE_MODE_NONE;
+
+    /**
+     * @return `loadOp` does not need the contents from before the rendering
+     */
+    [[nodiscard]] constexpr bool discards() const {
+        return loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR || loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    }
 };
 
 /**

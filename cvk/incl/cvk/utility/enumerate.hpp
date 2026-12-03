@@ -3,7 +3,10 @@
 
 #include <volk.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <ranges>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -71,4 +74,11 @@ template<class Fn, class... Args>
     elements.resize(count);
     return elements;
 }
+
+/** the names in a field of the properties, e.g. `VkExtensionProperties::extensionName` */
+template<class Properties, size_t Size>
+[[nodiscard]] std::vector<std::string> names(
+    std::vector<Properties> const& properties,
+    char (Properties::* name)[Size]
+) { return {std::from_range, properties | std::views::transform(name)}; }
 }

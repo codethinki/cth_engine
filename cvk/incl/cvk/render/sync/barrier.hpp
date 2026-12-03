@@ -9,7 +9,6 @@
 #include <cth/io/log.hpp>
 
 #include <optional>
-#include <span>
 #include <vector>
 
 
@@ -21,8 +20,38 @@ class Image;
  * one side of a barrier
  */
 struct BarrierScope {
+    static constexpr VkAccessFlags2 WRITE_ACCESS = VK_ACCESS_2_SHADER_WRITE_BIT
+        | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+        | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+        | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+        | VK_ACCESS_2_TRANSFER_WRITE_BIT
+        | VK_ACCESS_2_HOST_WRITE_BIT
+        | VK_ACCESS_2_MEMORY_WRITE_BIT
+        | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR
+        | VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT
+        | VK_ACCESS_2_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT;
+
     VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_NONE;
     VkAccessFlags2 access = VK_ACCESS_2_NONE;
+
+    /**
+     * adds the stages and the access of other
+     */
+    constexpr BarrierScope& merge(BarrierScope const& other) {
+        stages |= other.stages;
+        access |= other.access;
+        return *this;
+    }
+
+    [[nodiscard]] constexpr bool writes() const { return (access & WRITE_ACCESS) != 0; }
+
+    /**
+     * @return the scope as `src` of a barrier, only the writes of its access
+     * @details reads leave nothing to make visible, only their stages finish first
+     */
+    [[nodiscard]] constexpr BarrierScope srcScope() const {
+        return BarrierScope{stages, access & WRITE_ACCESS};
+    }
 };
 
 /**
@@ -201,13 +230,8 @@ struct Barrier {
     }
 
 private:
-    void debug_check_rendering(
-        RenderingInfo const* renderingPtr,
-        uint32_t viewMask,
-        std::span<VkMemoryBarrier2 const>,
-        std::span<VkBufferMemoryBarrier2 const>,
-        std::span<VkImageMemoryBarrier2 const>
-    ) const;
+    /** checks the barriers for the rendering of the command buffer */
+    static void debug_check_rendering(Barrier const&, BaseCmdBuffer const&);
 };
 }
 
@@ -306,6 +330,16 @@ struct LayoutTransition {
     VkImageAspectFlags aspects,
     VkPipelineStageFlags2 shaderStages = Barrier::INFERRED_SHADER_STAGES
 );
+
+/**
+ * @return a rendering only reads the depth aspect in the layout
+ */
+[[nodiscard]] constexpr bool depth_read_only(VkImageLayout);
+
+/**
+ * @return a rendering only reads the stencil aspect in the layout
+ */
+[[nodiscard]] constexpr bool stencil_read_only(VkImageLayout);
 }
 
 namespace cvk {
@@ -409,12 +443,20 @@ constexpr std::optional<LayoutTransition> layout_transition(
     if(!src.has_value())
         return std::nullopt;
 
-    // reads leave nothing to make visible, only their stages finish first
-    constexpr VkAccessFlags2 writes = VK_ACCESS_2_TRANSFER_WRITE_BIT
-        | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-        | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-        | VK_ACCESS_2_SHADER_WRITE_BIT
-        | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    return LayoutTransition{.src = {src->stages, src->access & writes}, .dst = *dst};
+    return LayoutTransition{.src = src->srcScope(), .dst = *dst};
+}
+
+constexpr bool depth_read_only(VkImageLayout layout) {
+    return layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+        || layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+        || layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
+        || layout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
+}
+
+constexpr bool stencil_read_only(VkImageLayout layout) {
+    return layout == VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL
+        || layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+        || layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL
+        || layout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
 }
 }

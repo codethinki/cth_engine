@@ -440,7 +440,21 @@ private:
 
     void pushDataBytes(std::span<std::byte const> data, uint32_t offset) const;
 
+    void clearRecording();
+
     void forget();
+
+    static void debug_check_attachment_layout(VkImageLayout);
+
+    static void debug_check_draw(BaseCmdBuffer const&);
+
+    static void debug_check_indirect(
+        BaseBuffer const&,
+        size_t offset,
+        uint32_t drawCount,
+        uint32_t stride,
+        size_t size
+    );
 
     unique_handle<VkCommandBuffer, pool_deleter> _handle;
     VkCommandBufferLevel _level;
@@ -455,6 +469,21 @@ public:
     BaseCmdBuffer& operator=(BaseCmdBuffer&& other) noexcept = default;
 
     static constexpr void debug_check(BaseCmdBuffer const&);
+
+    /**
+     * checks `created()`, `recording()`
+     */
+    static constexpr void debug_check_recording(BaseCmdBuffer const&);
+
+    /**
+     * checks `created()`, `rendering()`
+     */
+    static constexpr void debug_check_inside_rendering(BaseCmdBuffer const&);
+
+    /**
+     * checks `created()`, `recording()`, no `rendering()`
+     */
+    static constexpr void debug_check_outside_rendering(BaseCmdBuffer const&);
 };
 }
 
@@ -480,6 +509,24 @@ constexpr uint32_t BaseCmdBuffer::renderingViewMask() const {
 
 constexpr void BaseCmdBuffer::debug_check(BaseCmdBuffer const& buffer) {
     CTH_CRITICAL(!buffer.created(), "command buffer must be created") {}
+}
+
+constexpr void BaseCmdBuffer::debug_check_recording(BaseCmdBuffer const& buffer) {
+    debug_check(buffer);
+    CTH_CRITICAL(!buffer.recording(), "command buffer must be recording") {}
+}
+
+constexpr void BaseCmdBuffer::debug_check_inside_rendering(BaseCmdBuffer const& buffer) {
+    debug_check(buffer);
+    CTH_CRITICAL(
+        buffer.rendering() == nullptr,
+        "command buffer must be inside its own rendering"
+    ) {}
+}
+
+constexpr void BaseCmdBuffer::debug_check_outside_rendering(BaseCmdBuffer const& buffer) {
+    debug_check_recording(buffer);
+    CTH_CRITICAL(buffer.rendering() != nullptr, "command buffer must be outside of a rendering") {}
 }
 }
 
@@ -550,6 +597,12 @@ public:
      * @pre `rendering()`
      */
     [[nodiscard]] RenderingInheritance inheritance() const;
+
+    /**
+     * vulkan info of the command buffer in a submit
+     * @pre `created()`, `!recording()`
+     */
+    [[nodiscard]] VkCommandBufferSubmitInfo submitInfo() const;
 
 private:
     void recordExecute(std::span<VkCommandBuffer const>) const;
@@ -633,11 +686,27 @@ public:
 
 private:
     void beginInherited(
-        VkCommandBufferInheritanceInfo,
+        VkCommandBufferInheritanceRenderingInfo const* renderingInfoPtr,
         VkCommandBufferUsageFlags usage,
         HeapInheritance const& heaps
     );
 
     std::optional<Inheritance> _inheritedRenderingOpt = std::nullopt;
+
+public:
+    /**
+     * checks `created()`, not `recording()`
+     * @see `PrimaryCmdBuffer::execute()`
+     */
+    static constexpr void debug_check_executable(SecondaryCmdBuffer const&);
 };
+}
+
+namespace cvk {
+constexpr void SecondaryCmdBuffer::debug_check_executable(SecondaryCmdBuffer const& secondary) {
+    CTH_CRITICAL(
+        !secondary.created() || secondary.recording(),
+        "secondary must be created and not recording"
+    ) {}
+}
 }

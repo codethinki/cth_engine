@@ -16,19 +16,6 @@ using std::string;
 using std::string_view;
 using std::vector;
 
-namespace {
-    [[nodiscard]] vector<string> missing(
-        std::ranges::range auto const& names,
-        vector<string> const& available
-    ) {
-        vector<string> missing{};
-        for(string_view const name : names)
-            if(!std::ranges::contains(available, name))
-                missing.emplace_back(name);
-        return missing;
-    }
-}
-
 Instance::Instance(Config config) : _config{std::move(config)} {}
 
 Instance::Instance(Config config, State state) : Instance{std::move(config)} {
@@ -68,6 +55,14 @@ void Instance::create() {
         for(string_view const extension : MESSENGER_EXTENSIONS)
             if(!std::ranges::contains(requiredExtensions, extension))
                 requiredExtensions.emplace_back(extension);
+
+    auto const missing = [](std::ranges::range auto const& names, vector<string> const& available) {
+        vector<string> result{};
+        for(string_view const name : names)
+            if(!std::ranges::contains(available, name))
+                result.emplace_back(name);
+        return result;
+    };
 
     auto const missingExtensions = missing(requiredExtensions, available_instance_extensions());
     CTH_STABLE_ERR(!missingExtensions.empty(), "instance extensions missing") {
@@ -186,28 +181,20 @@ void Instance::loadInstanceFunctions(vk_not_null<VkInstance> vkInstance) {
 
 namespace cvk {
 vector<string> available_instance_extensions() {
-    auto const properties = dev::enumerate(
-        "instance extensions",
-        vkEnumerateInstanceExtensionProperties,
-        nullptr
+    return dev::names(
+        dev::enumerate(
+            "instance extensions",
+            vkEnumerateInstanceExtensionProperties,
+            nullptr
+        ),
+        &VkExtensionProperties::extensionName
     );
-
-    return {
-        std::from_range,
-        properties | std::views::transform(
-            [](VkExtensionProperties const& extension) { return string{extension.extensionName}; }
-        )
-    };
 }
 
 vector<string> available_layers() {
-    auto const properties = dev::enumerate("instance layers", vkEnumerateInstanceLayerProperties);
-
-    return {
-        std::from_range,
-        properties | std::views::transform(
-            [](VkLayerProperties const& layer) { return string{layer.layerName}; }
-        )
-    };
+    return dev::names(
+        dev::enumerate("instance layers", vkEnumerateInstanceLayerProperties),
+        &VkLayerProperties::layerName
+    );
 }
 }

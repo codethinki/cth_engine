@@ -39,10 +39,11 @@ CVK_TEST(Submit, wait_info_takes_the_counter_signal_info_the_next_value) {
     Semaphore const binary{context.core, create};
     TimelineSemaphore const timeline{context.core, create};
 
-    auto const wait = wait_submit_info({timeline, VK_PIPELINE_STAGE_2_TRANSFER_BIT});
-    auto const signal = signal_submit_info({timeline});
-    auto const explicitSignal = signal_submit_info({timeline, VK_PIPELINE_STAGE_2_NONE, 5});
-    auto const binaryWait = wait_submit_info({binary});
+    auto const wait = SemaphoreSubmitInfo{timeline, VK_PIPELINE_STAGE_2_TRANSFER_BIT}.waitInfo();
+    auto const signal = SemaphoreSubmitInfo{timeline}.signalInfo();
+    auto const explicitSignal =
+        SemaphoreSubmitInfo{timeline, VK_PIPELINE_STAGE_2_NONE, 5}.signalInfo();
+    auto const binaryWait = SemaphoreSubmitInfo{binary}.waitInfo();
 
     EXPECT_EQ(wait.semaphore, timeline.get());
     EXPECT_EQ(wait.value, 0);
@@ -59,7 +60,7 @@ CVK_TEST(Submit, cmd_buffer_info_takes_the_handle) {
     CmdPool const pool{context.core, test::pool_config(context.core), create};
     PrimaryCmdBuffer primary{pool, create};
 
-    auto const info = cmd_buffer_submit_info(primary);
+    auto const info = primary.submitInfo();
 
     EXPECT_EQ(info.sType, VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO);
     EXPECT_EQ(info.commandBuffer, primary.get());

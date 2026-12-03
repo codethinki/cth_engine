@@ -71,7 +71,6 @@ void BaseBuffer::destroy() {
     debug_check(*this);
 
     _handle.reset();
-    _memoryOpt.reset();
 
     forget();
 }
@@ -94,17 +93,9 @@ void BaseBuffer::copy(
 ) const {
     auto const [srcOffset, dstOffset, size] = region;
 
-    debug_check(*this);
-    debug_check(src);
-    CTH_CRITICAL(!cmdBuffer.recording(), "command buffer must be recording") {}
-    CTH_CRITICAL(
-        (src._config.usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT) == 0,
-        "src usage must have VK_BUFFER_USAGE_TRANSFER_SRC_BIT"
-    ) {}
-    CTH_CRITICAL(
-        (_config.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT) == 0,
-        "dst usage must have VK_BUFFER_USAGE_TRANSFER_DST_BIT"
-    ) {}
+    BaseCmdBuffer::debug_check_recording(cmdBuffer);
+    debug_check_usage(src, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    debug_check_usage(*this, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     CTH_CRITICAL(srcOffset > src._size || dstOffset > _size, "offsets must lie in the buffers") {}
 
     size_t const copySize = size == VK_WHOLE_SIZE

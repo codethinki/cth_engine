@@ -168,7 +168,7 @@ static_assert(alignof(DeviceFeatures) == 1, "DeviceFeatures must have bool field
  */
 [[nodiscard]] constexpr std::vector<std::string_view>
 extensions_of(DeviceFeatures const& features) {
-    auto const bits = to_bits(features);
+    auto const bits = features.bits();
     std::vector<std::string_view> extensions{};
 
     [&]<class... Ts>(std::type_identity<std::tuple<Ts...>>) {
@@ -228,6 +228,12 @@ public:
     }
 
 private:
+    /**
+     * the `VkBool32` flags of the feature struct
+     */
+    template<class T>
+    [[nodiscard]] static auto flags(T& features);
+
     void link();
 
     feature_structs_t _structs;
@@ -264,5 +270,18 @@ template<class T>
 constexpr bool FeatureChain::linked() const {
     static_assert(feature_index<T> < FEATURE_STRUCTS, "T must be a feature struct");
     return _linked[feature_index<T>];
+}
+
+template<class T>
+auto FeatureChain::flags(T& features) {
+    using feature_t = feature_struct<std::remove_const_t<T>>;
+    using bool_t = std::conditional_t<std::is_const_v<T>, VkBool32 const, VkBool32>;
+    using byte_t = std::conditional_t<std::is_const_v<T>, std::byte const, std::byte>;
+
+    auto* const begin = reinterpret_cast<byte_t*>(&features) + feature_t::OFFSET;
+    return std::span<bool_t, feature_t::COUNT>{
+        reinterpret_cast<bool_t*>(begin),
+        feature_t::COUNT
+    };
 }
 }

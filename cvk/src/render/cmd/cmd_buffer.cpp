@@ -1,7 +1,6 @@
 #include "cvk/render/cmd/cmd_buffer.hpp"
 
 #include "cvk/base/core.hpp"
-#include "cvk/base/physical_device.hpp"
 #include "cvk/data/descriptor/resource_heap.hpp"
 #include "cvk/data/descriptor/sampler_heap.hpp"
 #include "cvk/data/img/image.hpp"
@@ -21,72 +20,6 @@
 namespace cvk {
 using std::span;
 
-namespace {
-    void debug_check_attachment_layout(VkImageLayout layout) {
-        CTH_CRITICAL(
-            layout == VK_IMAGE_LAYOUT_UNDEFINED || layout == VK_IMAGE_LAYOUT_PREINITIALIZED
-            || layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-            || layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-            || layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-            || layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            "attachment must be in an attachment layout, got {}",
-            layout
-        ) {}
-    }
-
-    uint32_t view_mip_levels(ImageView const& view) {
-        auto const range = view.range();
-        return range.levelCount == VK_REMAINING_MIP_LEVELS
-            ? view.image().mipLevels() - range.baseMipLevel
-            : range.levelCount;
-    }
-
-    void debug_check_draw(BaseCmdBuffer const& cmdBuffer) {
-        BaseCmdBuffer::debug_check(cmdBuffer);
-
-        CTH_CRITICAL(!cmdBuffer.insideRendering(), "draws need a rendering") {}
-
-        // the own rendering of the command buffer
-        auto const* renderingPtr = cmdBuffer.rendering();
-        CTH_CRITICAL(
-            renderingPtr != nullptr
-            && (renderingPtr->flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT) != 0
-            && (renderingPtr->flags & VK_RENDERING_CONTENTS_INLINE_BIT_KHR) == 0,
-            "the secondaries record the draws of a rendering with VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT"
-        ) {}
-    }
-
-    void debug_check_indirect(
-        BaseBuffer const& buffer,
-        size_t offset,
-        uint32_t drawCount,
-        uint32_t stride,
-        size_t size
-    ) {
-        BaseBuffer::debug_check(buffer);
-        CTH_CRITICAL(
-            (buffer.config().usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) == 0,
-            "buffer usage must have VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT"
-        ) {}
-        CTH_CRITICAL(offset % 4 != 0, "offset must be a multiple of 4") {}
-        CTH_CRITICAL(
-            drawCount > 0 && offset + size_t{drawCount - 1} * stride + size > buffer.size(),
-            "the commands must lie in the buffer"
-        ) {}
-    }
-
-    VkExtent2D view_extent(ImageView const& view) {
-        return mip_extent(view.image().extent(), view.range().baseMipLevel);
-    }
-
-    void debug_check_secondary(SecondaryCmdBuffer const& secondary) {
-        CTH_CRITICAL(
-            !secondary.created() || secondary.recording(),
-            "secondary must be created and not recording"
-        ) {}
-    }
-}
-
 BaseCmdBuffer::BaseCmdBuffer(
     CmdPool const& pool,
     VkCommandBufferLevel level
@@ -105,9 +38,6 @@ void BaseCmdBuffer::wrap(State const& state) {
 
     _handle.reset(state.vkBuffer.get(), pool());
     pool().add();
-    _recording = false;
-    _renderingOpt.reset();
-    _continuedViewMaskOpt.reset();
 }
 
 void BaseCmdBuffer::create() {
@@ -134,9 +64,6 @@ void BaseCmdBuffer::create() {
 
     _handle.reset(ptr, pool());
     pool().add();
-    _recording = false;
-    _renderingOpt.reset();
-    _continuedViewMaskOpt.reset();
 }
 
 void BaseCmdBuffer::destroy() {
@@ -158,14 +85,10 @@ BaseCmdBuffer::State BaseCmdBuffer::release() {
 }
 
 void BaseCmdBuffer::end() {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
-    CTH_CRITICAL(rendering() != nullptr, "rendering must be ended first") {}
+    debug_check_outside_rendering(*this);
 
     auto const result = core().functions()->vkEndCommandBuffer(get());
-    _recording = false;
-    _renderingOpt.reset();
-    _continuedViewMaskOpt.reset();
+    clearRecording();
 
     CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to end command buffer") {}
 }
@@ -178,17 +101,13 @@ void BaseCmdBuffer::reset(VkCommandBufferResetFlags flags) {
     ) {}
 
     auto const result = core().functions()->vkResetCommandBuffer(get(), flags);
-    _recording = false;
-    _renderingOpt.reset();
-    _continuedViewMaskOpt.reset();
+    clearRecording();
 
     CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to reset command buffer") {}
 }
 
 void BaseCmdBuffer::beginRendering(RenderingInfo const& info) {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
-    CTH_CRITICAL(rendering() != nullptr, "command buffer must be outside of a rendering") {}
+    debug_check_outside_rendering(*this);
     AttachmentMapping::debug_check(info.attachmentMapping, info.colorAttachments.size());
 
     std::optional<VkExtent2D> extentOpt{};
@@ -196,7 +115,7 @@ void BaseCmdBuffer::beginRendering(RenderingInfo const& info) {
     auto const attachmentInfo = [&](RenderingAttachment const& attachment) {
         ImageView const& view = attachment.view;
         ImageView::debug_check(view);
-        CTH_CRITICAL(view_mip_levels(view) != 1, "attachment views must have one mip level") {}
+        CTH_CRITICAL(view.mipLevels() != 1, "attachment views must have one mip level") {}
         // multiview: view i renders into layer i
         auto const layers = info.viewMask != 0
             ? static_cast<uint32_t>(std::bit_width(info.viewMask))
@@ -208,7 +127,7 @@ void BaseCmdBuffer::beginRendering(RenderingInfo const& info) {
             layers
         ) {}
 
-        auto const viewExtent = view_extent(view);
+        auto const viewExtent = view.extent();
         extentOpt = extentOpt.has_value()
             ? VkExtent2D{
                 std::min(extentOpt->width, viewExtent.width),
@@ -332,8 +251,7 @@ void BaseCmdBuffer::beginRendering(RenderingInfo const& info) {
 }
 
 void BaseCmdBuffer::endRendering() {
-    debug_check(*this);
-    CTH_CRITICAL(rendering() == nullptr, "command buffer must be inside its own rendering") {}
+    debug_check_inside_rendering(*this);
 
     core().functions()->vkCmdEndRendering(get());
 
@@ -341,8 +259,7 @@ void BaseCmdBuffer::endRendering() {
 }
 
 void BaseCmdBuffer::setAttachmentMapping(AttachmentMapping const& mapping) {
-    debug_check(*this);
-    CTH_CRITICAL(rendering() == nullptr, "command buffer must be inside its own rendering") {}
+    debug_check_inside_rendering(*this);
     AttachmentMapping::debug_check(mapping, _renderingOpt->colorAttachments.size());
 
     _renderingOpt->attachmentMapping = mapping;
@@ -350,22 +267,19 @@ void BaseCmdBuffer::setAttachmentMapping(AttachmentMapping const& mapping) {
 }
 
 void BaseCmdBuffer::setViewport(VkViewport const& viewport) const {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    debug_check_recording(*this);
 
     core().functions()->vkCmdSetViewport(get(), 0, 1, &viewport);
 }
 
 void BaseCmdBuffer::setScissor(VkRect2D const& scissor) const {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    debug_check_recording(*this);
 
     core().functions()->vkCmdSetScissor(get(), 0, 1, &scissor);
 }
 
 void BaseCmdBuffer::bind(GraphicsPipeline const& pipeline) {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    debug_check_recording(*this);
     GraphicsPipeline::debug_check(pipeline);
 
     auto const& mapping = pipeline.config().attachmentMapping;
@@ -376,16 +290,14 @@ void BaseCmdBuffer::bind(GraphicsPipeline const& pipeline) {
 }
 
 void BaseCmdBuffer::bind(ComputePipeline const& pipeline) const {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    debug_check_recording(*this);
     ComputePipeline::debug_check(pipeline);
 
     core().functions()->vkCmdBindPipeline(get(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.get());
 }
 
 void BaseCmdBuffer::bind(ResourceHeap const& heap) const {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    debug_check_recording(*this);
     ResourceHeap::debug_check(heap);
 
     auto const info = heap.bindInfo();
@@ -393,8 +305,7 @@ void BaseCmdBuffer::bind(ResourceHeap const& heap) const {
 }
 
 void BaseCmdBuffer::bind(SamplerHeap const& heap) const {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    debug_check_recording(*this);
     SamplerHeap::debug_check(heap);
 
     auto const info = heap.bindInfo();
@@ -402,22 +313,13 @@ void BaseCmdBuffer::bind(SamplerHeap const& heap) const {
 }
 
 void BaseCmdBuffer::pushDataBytes(span<std::byte const> data, uint32_t offset) const {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    debug_check_recording(*this);
     CTH_CRITICAL(data.empty(), "push data must not be empty") {}
     CTH_CRITICAL(
         offset % 4 != 0 || data.size() % 4 != 0,
         "offset and size must be multiples of 4, got {}, {}",
         offset,
         data.size()
-    ) {}
-    auto const maxSize = core().physicalDevice().descriptorHeapProperties().maxPushDataSize;
-    CTH_CRITICAL(
-        offset + data.size() > maxSize,
-        "push data must lie in maxPushDataSize, got {} + {} of {}",
-        offset,
-        data.size(),
-        maxSize
     ) {}
 
     VkPushDataInfoEXT const info{
@@ -430,29 +332,19 @@ void BaseCmdBuffer::pushDataBytes(span<std::byte const> data, uint32_t offset) c
 }
 
 void BaseCmdBuffer::bindVertices(uint32_t binding, BaseBuffer const& buffer, size_t offset) const {
-    debug_check(*this);
-    BaseBuffer::debug_check(buffer);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
-    CTH_CRITICAL(
-        (buffer.config().usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) == 0,
-        "buffer usage must have VK_BUFFER_USAGE_VERTEX_BUFFER_BIT"
-    ) {}
-    CTH_CRITICAL(offset >= buffer.size(), "offset must lie in the buffer") {}
+    debug_check_recording(*this);
+    BaseBuffer::debug_check_usage(buffer, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    BaseBuffer::debug_check_offset(buffer, offset);
 
-    VkBuffer const vkBuffer = buffer.get();
+    auto const vkBuffer = buffer.get();
     VkDeviceSize const vkOffset = offset;
     core().functions()->vkCmdBindVertexBuffers(get(), binding, 1, &vkBuffer, &vkOffset);
 }
 
 void BaseCmdBuffer::bindIndices(BaseBuffer const& buffer, VkIndexType type, size_t offset) const {
-    debug_check(*this);
-    BaseBuffer::debug_check(buffer);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
-    CTH_CRITICAL(
-        (buffer.config().usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) == 0,
-        "buffer usage must have VK_BUFFER_USAGE_INDEX_BUFFER_BIT"
-    ) {}
-    CTH_CRITICAL(offset >= buffer.size(), "offset must lie in the buffer") {}
+    debug_check_recording(*this);
+    BaseBuffer::debug_check_usage(buffer, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    BaseBuffer::debug_check_offset(buffer, offset);
     CTH_CRITICAL(
         offset % (type == VK_INDEX_TYPE_UINT16 ? sizeof(uint16_t) : sizeof(uint32_t)) != 0,
         "offset must be a multiple of the index size"
@@ -520,17 +412,13 @@ void BaseCmdBuffer::dispatch(
     uint32_t groupCountY,
     uint32_t groupCountZ
 ) const {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
-    CTH_CRITICAL(rendering() != nullptr, "dispatches must be outside of a rendering") {}
+    debug_check_outside_rendering(*this);
 
     core().functions()->vkCmdDispatch(get(), groupCountX, groupCountY, groupCountZ);
 }
 
 void BaseCmdBuffer::dispatchIndirect(BaseBuffer const& buffer, size_t offset) const {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
-    CTH_CRITICAL(rendering() != nullptr, "dispatches must be outside of a rendering") {}
+    debug_check_outside_rendering(*this);
     debug_check_indirect(buffer, offset, 1, 0, sizeof(VkDispatchIndirectCommand));
 
     core().functions()->vkCmdDispatchIndirect(get(), buffer.get(), offset);
@@ -563,10 +451,9 @@ void BaseCmdBuffer::begin(VkCommandBufferBeginInfo const& info) {
     auto const result = core().functions()->vkBeginCommandBuffer(get(), &info);
     CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to begin command buffer") {}
 
+    clearRecording();
     _recording = true;
     _beginResets = pool().resets();
-    _renderingOpt.reset();
-    _continuedViewMaskOpt.reset();
 }
 
 void BaseCmdBuffer::recordAttachmentMapping() const {
@@ -579,15 +466,60 @@ void BaseCmdBuffer::recordAttachmentMapping() const {
     core().functions()->vkCmdSetRenderingInputAttachmentIndicesKHR(get(), &inputIndices);
 }
 
-void BaseCmdBuffer::forget() {
+void BaseCmdBuffer::clearRecording() {
     _recording = false;
     _renderingOpt.reset();
     _continuedViewMaskOpt.reset();
 }
 
+void BaseCmdBuffer::forget() { clearRecording(); }
+
 void BaseCmdBuffer::pool_deleter::operator()(VkCommandBuffer vkBuffer) const {
     _pool->remove();
     cvk::destroy(_pool->core().deviceTable(), _pool->get(), vkBuffer);
+}
+
+void BaseCmdBuffer::debug_check_attachment_layout(VkImageLayout layout) {
+    CTH_CRITICAL(
+        layout == VK_IMAGE_LAYOUT_UNDEFINED || layout == VK_IMAGE_LAYOUT_PREINITIALIZED
+        || layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+        || layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+        || layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        || layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        "attachment must be in an attachment layout, got {}",
+        layout
+    ) {}
+}
+
+void BaseCmdBuffer::debug_check_draw(BaseCmdBuffer const& cmdBuffer) {
+    debug_check(cmdBuffer);
+
+    CTH_CRITICAL(!cmdBuffer.insideRendering(), "draws need a rendering") {}
+
+    // the own rendering of the command buffer
+    auto const* renderingPtr = cmdBuffer.rendering();
+    CTH_CRITICAL(
+        renderingPtr != nullptr
+        && (renderingPtr->flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT) != 0
+        && (renderingPtr->flags & VK_RENDERING_CONTENTS_INLINE_BIT_KHR) == 0,
+        "the secondaries record the draws of a rendering with "
+        "VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT"
+    ) {}
+}
+
+void BaseCmdBuffer::debug_check_indirect(
+    BaseBuffer const& buffer,
+    size_t offset,
+    uint32_t drawCount,
+    uint32_t stride,
+    size_t size
+) {
+    BaseBuffer::debug_check_usage(buffer, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+    CTH_CRITICAL(offset % 4 != 0, "offset must be a multiple of 4") {}
+    CTH_CRITICAL(
+        drawCount > 0 && offset + size_t{drawCount - 1} * stride + size > buffer.size(),
+        "the commands must lie in the buffer"
+    ) {}
 }
 }
 
@@ -620,7 +552,7 @@ void PrimaryCmdBuffer::execute(
     span<cth::ref_wrapper<SecondaryCmdBuffer const> const> secondaries
 ) const {
     for(SecondaryCmdBuffer const& secondary : secondaries)
-        debug_check_secondary(secondary);
+        SecondaryCmdBuffer::debug_check_executable(secondary);
 
     std::vector const vkBuffers{
         std::from_range,
@@ -638,9 +570,20 @@ void PrimaryCmdBuffer::execute(SecondaryCmdBuffer const& secondary) const {
     execute(secondaries);
 }
 
-RenderingInheritance PrimaryCmdBuffer::inheritance() const {
+VkCommandBufferSubmitInfo PrimaryCmdBuffer::submitInfo() const {
     debug_check(*this);
-    CTH_CRITICAL(rendering() == nullptr, "command buffer must be inside its own rendering") {}
+    CTH_CRITICAL(recording(), "command buffers must end their recording first") {}
+
+    return VkCommandBufferSubmitInfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+        .pNext = nullptr,
+        .commandBuffer = get(),
+        .deviceMask = 0,
+    };
+}
+
+RenderingInheritance PrimaryCmdBuffer::inheritance() const {
+    debug_check_inside_rendering(*this);
 
     auto const& info = *rendering();
     auto const format = [](RenderingAttachment const& attachment) {
@@ -677,8 +620,7 @@ RenderingInheritance PrimaryCmdBuffer::inheritance() const {
 }
 
 void PrimaryCmdBuffer::recordExecute(span<VkCommandBuffer const> vkBuffers) const {
-    debug_check(*this);
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    debug_check_recording(*this);
     CTH_CRITICAL(
         rendering() != nullptr
         && (rendering()->flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT) == 0,
@@ -709,20 +651,7 @@ SecondaryCmdBuffer::SecondaryCmdBuffer(CmdPool const& pool, create_t) : Secondar
 }
 
 void SecondaryCmdBuffer::begin(VkCommandBufferUsageFlags usage, HeapInheritance const& heaps) {
-    beginInherited(
-        VkCommandBufferInheritanceInfo{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
-            .pNext = nullptr,
-            .renderPass = VK_NULL_HANDLE,
-            .subpass = 0,
-            .framebuffer = VK_NULL_HANDLE,
-            .occlusionQueryEnable = VK_FALSE,
-            .queryFlags = 0,
-            .pipelineStatistics = 0,
-        },
-        usage,
-        heaps
-    );
+    beginInherited(nullptr, usage, heaps);
     _inheritedRenderingOpt.reset();
 }
 
@@ -741,16 +670,7 @@ void SecondaryCmdBuffer::begin(
     renderingInfo.pNext = &locations;
 
     beginInherited(
-        VkCommandBufferInheritanceInfo{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
-            .pNext = &renderingInfo,
-            .renderPass = VK_NULL_HANDLE,
-            .subpass = 0,
-            .framebuffer = VK_NULL_HANDLE,
-            .occlusionQueryEnable = VK_FALSE,
-            .queryFlags = 0,
-            .pipelineStatistics = 0,
-        },
+        &renderingInfo,
         usage | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
         heaps
     );
@@ -759,7 +679,7 @@ void SecondaryCmdBuffer::begin(
 }
 
 void SecondaryCmdBuffer::beginInherited(
-    VkCommandBufferInheritanceInfo inheritanceInfo,
+    VkCommandBufferInheritanceRenderingInfo const* renderingInfoPtr,
     VkCommandBufferUsageFlags usage,
     HeapInheritance const& heaps
 ) {
@@ -773,12 +693,21 @@ void SecondaryCmdBuffer::beginInherited(
 
     VkCommandBufferInheritanceDescriptorHeapInfoEXT const heapInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_DESCRIPTOR_HEAP_INFO_EXT,
-        .pNext = inheritanceInfo.pNext,
+        .pNext = renderingInfoPtr,
         .pSamplerHeapBindInfo = samplerHeapPtr != nullptr ? &samplerBind : nullptr,
         .pResourceHeapBindInfo = resourceHeapPtr != nullptr ? &resourceBind : nullptr,
     };
-    if(resourceHeapPtr != nullptr || samplerHeapPtr != nullptr)
-        inheritanceInfo.pNext = &heapInfo;
+    bool const inheritsHeaps = resourceHeapPtr != nullptr || samplerHeapPtr != nullptr;
+    VkCommandBufferInheritanceInfo const inheritanceInfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
+        .pNext = inheritsHeaps ? static_cast<void const*>(&heapInfo) : renderingInfoPtr,
+        .renderPass = VK_NULL_HANDLE,
+        .subpass = 0,
+        .framebuffer = VK_NULL_HANDLE,
+        .occlusionQueryEnable = VK_FALSE,
+        .queryFlags = 0,
+        .pipelineStatistics = 0,
+    };
 
     BaseCmdBuffer::begin(
         VkCommandBufferBeginInfo{

@@ -199,6 +199,8 @@ private:
 
     void forget();
 
+    [[nodiscard]] static std::string uuidString(device_uuid_t const&);
+
     [[nodiscard]] static device_requirements requirements(Config const&);
 
     [[nodiscard]] device_pick pickPhysicalDevice(

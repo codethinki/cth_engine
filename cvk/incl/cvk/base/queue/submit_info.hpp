@@ -40,6 +40,20 @@ struct SemaphoreSubmitInfo {
         std::optional<uint64_t> valueOpt = std::nullopt
     ) : semaphore{cth::ref_wrapper{semaphore}}, stages{stages}, value{valueOpt} {}
 
+    /**
+     * vulkan info of a wait
+     * @details timeline semaphore, `std::nullopt` value -> waits for `TimelineSemaphore::value()`
+     * @pre the semaphore is created
+     */
+    [[nodiscard]] VkSemaphoreSubmitInfo waitInfo() const;
+
+    /**
+     * vulkan info of a signal
+     * @details timeline semaphore, `std::nullopt` value -> signals `TimelineSemaphore::next()`
+     * @pre the semaphore is created
+     */
+    [[nodiscard]] VkSemaphoreSubmitInfo signalInfo() const;
+
     std::variant<cth::ref_wrapper<Semaphore const>, cth::ref_wrapper<TimelineSemaphore const>>
     semaphore;
     VkPipelineStageFlags2 stages;
@@ -49,6 +63,11 @@ struct SemaphoreSubmitInfo {
      * @attention an explicit value does not change the counter of the semaphore
      */
     std::optional<uint64_t> value = std::nullopt;
+
+private:
+    [[nodiscard]] VkSemaphoreSubmitInfo vkInfo(
+        uint64_t (TimelineSemaphore::*resolveValue)() const
+    ) const;
 };
 
 /**
@@ -61,24 +80,4 @@ struct SubmitInfo {
     std::vector<SemaphoreSubmitInfo> waits{};
     std::vector<SemaphoreSubmitInfo> signals{};
 };
-
-/**
- * vulkan info of a wait
- * @details timeline semaphore, `std::nullopt` value -> waits for `TimelineSemaphore::value()`
- * @pre the semaphore is created
- */
-[[nodiscard]] VkSemaphoreSubmitInfo wait_submit_info(SemaphoreSubmitInfo const& wait);
-
-/**
- * vulkan info of a signal
- * @details timeline semaphore, `std::nullopt` value -> signals `TimelineSemaphore::next()`
- * @pre the semaphore is created
- */
-[[nodiscard]] VkSemaphoreSubmitInfo signal_submit_info(SemaphoreSubmitInfo const& signal);
-
-/**
- * vulkan info of a command buffer of a submit
- * @pre the command buffer is created and ended its recording
- */
-[[nodiscard]] VkCommandBufferSubmitInfo cmd_buffer_submit_info(PrimaryCmdBuffer const& cmdBuffer);
 }

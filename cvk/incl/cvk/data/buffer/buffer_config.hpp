@@ -4,9 +4,6 @@
 
 #include <volk.h>
 
-#include <cth/io/log.hpp>
-
-#include <algorithm>
 #include <vector>
 
 
@@ -37,7 +34,7 @@ struct BufferConfig {
      * @return `VK_SHARING_MODE_CONCURRENT` for two or more `queueFamilies`, else `VK_SHARING_MODE_EXCLUSIVE`
      */
     [[nodiscard]] constexpr VkSharingMode sharingMode() const {
-        return queueFamilies.size() >= 2 ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE;
+        return sharing_mode(queueFamilies);
     }
 
     /**
@@ -63,13 +60,6 @@ struct BufferConfig {
 
 namespace cvk {
 constexpr void BufferConfig::debug_check(BufferConfig const& config) {
-    CTH_CRITICAL(config.usage == 0, "usage must not be 0") {}
-
-    auto families = config.queueFamilies;
-    std::ranges::sort(families);
-    CTH_CRITICAL(
-        std::ranges::adjacent_find(families) != families.end(),
-        "queue families must be unique"
-    ) {}
+    dev::debug_check_resource_config(config.usage, config.queueFamilies);
 }
 }

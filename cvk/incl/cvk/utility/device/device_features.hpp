@@ -176,6 +176,21 @@ struct DeviceFeatures {
      */
     [[nodiscard]] std::vector<std::string_view> missing(DeviceFeatures const& required) const;
 
+    /**
+     * @return one bit per field, in the order of the fields
+     */
+    [[nodiscard]] constexpr auto bits() const {
+        return std::bit_cast<std::array<bool, sizeof(DeviceFeatures)>>(*this);
+    }
+
+    /**
+     * @param bits one per field, see `bits()`
+     */
+    template<size_t Count>
+    [[nodiscard]] static constexpr DeviceFeatures FromBits(std::array<bool, Count> const& bits) {
+        return std::bit_cast<DeviceFeatures>(bits);
+    }
+
     [[nodiscard]] constexpr bool operator==(DeviceFeatures const&) const = default;
 };
 }
@@ -183,24 +198,13 @@ struct DeviceFeatures {
 namespace cvk::dev {
 /** every field of `DeviceFeatures` is a bool without padding */
 inline constexpr size_t FEATURE_COUNT = sizeof(DeviceFeatures);
-
-using feature_bits_t = std::array<bool, FEATURE_COUNT>;
-
-[[nodiscard]] constexpr feature_bits_t to_bits(DeviceFeatures const& features) {
-    return std::bit_cast<feature_bits_t>(features);
-}
-
-[[nodiscard]] constexpr DeviceFeatures to_features(feature_bits_t const& bits) {
-    return std::bit_cast<DeviceFeatures>(bits);
-}
 }
 
 namespace cvk {
 constexpr DeviceFeatures& DeviceFeatures::merge(DeviceFeatures const& other) {
-    auto bits = dev::to_bits(*this);
-    std::ranges::transform(bits, dev::to_bits(other), bits.begin(), std::logical_or{});
+    auto merged = bits();
+    std::ranges::transform(merged, other.bits(), merged.begin(), std::logical_or{});
 
-    *this = dev::to_features(bits);
-    return *this;
+    return *this = FromBits(merged);
 }
 }

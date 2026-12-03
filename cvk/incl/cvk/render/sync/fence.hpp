@@ -163,6 +163,9 @@ public:
     }
 
 private:
+    /** `src/render/sync/os_fence.hpp` implements it per os */
+    [[nodiscard]] cth::os::unique_native_handle exportOsHandle() const;
+
     void forget();
 
     core_handle<VkFence> _handle;

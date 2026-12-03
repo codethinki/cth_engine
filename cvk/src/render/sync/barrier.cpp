@@ -10,22 +10,9 @@
 
 #include <algorithm>
 #include <bit>
-#include <span>
 
 
 namespace cvk {
-namespace {
-    constexpr VkPipelineStageFlags2 FRAMEBUFFER_STAGES = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
-        | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
-        | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
-        | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-
-    [[nodiscard]] constexpr bool framebuffer_space(
-        VkPipelineStageFlags2 srcStages,
-        VkPipelineStageFlags2 dstStages
-    ) { return ((srcStages | dstStages) & ~FRAMEBUFFER_STAGES) == 0; }
-}
-
 void Barrier::add(BaseBuffer const& buffer, BufferInfo const& info) {
     BaseBuffer::debug_check(buffer);
     CTH_CRITICAL(
@@ -41,35 +28,8 @@ void Barrier::add(BaseBuffer const& buffer, BufferInfo const& info) {
 }
 
 void Barrier::add(Image const& image, ImageInfo const& info) {
-    Image::debug_check(image);
-    CTH_CRITICAL(
-        info.firstMipLevel >= image.mipLevels(),
-        "first mip level must lie in the image ({}), got {}",
-        image.mipLevels(),
-        info.firstMipLevel
-    ) {}
-    CTH_CRITICAL(
-        info.mipLevels != VK_REMAINING_MIP_LEVELS
-        && info.mipLevels > image.mipLevels() - info.firstMipLevel,
-        "mip levels must lie in the image ({}), got {} from {}",
-        image.mipLevels(),
-        info.mipLevels,
-        info.firstMipLevel
-    ) {}
-    CTH_CRITICAL(
-        info.firstArrayLayer >= image.arrayLayers(),
-        "first array layer must lie in the image ({}), got {}",
-        image.arrayLayers(),
-        info.firstArrayLayer
-    ) {}
-    CTH_CRITICAL(
-        info.arrayLayers != VK_REMAINING_ARRAY_LAYERS
-        && info.arrayLayers > image.arrayLayers() - info.firstArrayLayer,
-        "array layers must lie in the image ({}), got {} from {}",
-        image.arrayLayers(),
-        info.arrayLayers,
-        info.firstArrayLayer
-    ) {}
+    Image::debug_check_mip_range(image, info.firstMipLevel, info.mipLevels);
+    Image::debug_check_layer_range(image, info.firstArrayLayer, info.arrayLayers);
 
     add(image.get(), image.aspectMask(), info);
 }
@@ -109,17 +69,10 @@ void Barrier::addTransition(
 }
 
 void Barrier::execute(BaseCmdBuffer const& cmdBuffer) const {
-    BaseCmdBuffer::debug_check(cmdBuffer);
-    CTH_CRITICAL(!cmdBuffer.recording(), "command buffer must be recording") {}
+    BaseCmdBuffer::debug_check_recording(cmdBuffer);
 
     if(cmdBuffer.insideRendering())
-        debug_check_rendering(
-            cmdBuffer.rendering(),
-            cmdBuffer.renderingViewMask(),
-            memory,
-            buffers,
-            images
-        );
+        debug_check_rendering(*this, cmdBuffer);
 
     VkDependencyInfo const dependency{
         .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
@@ -135,49 +88,30 @@ void Barrier::execute(BaseCmdBuffer const& cmdBuffer) const {
     cmdBuffer.core().functions()->vkCmdPipelineBarrier2(cmdBuffer.get(), &dependency);
 }
 
-void Barrier::debug_check_rendering(
-    RenderingInfo const* renderingPtr,
-    uint32_t viewMask,
-    std::span<VkMemoryBarrier2 const> memoryBarriers,
-    std::span<VkBufferMemoryBarrier2 const> bufferBarriers,
-    std::span<VkImageMemoryBarrier2 const> imageBarriers
-) const {
-    bool srcStages = false;
-    bool framebufferSpace = true;
-    auto const check = [&](VkPipelineStageFlags2 src, VkPipelineStageFlags2 dst) {
-        srcStages |= src != VK_PIPELINE_STAGE_2_NONE;
-        framebufferSpace &= framebuffer_space(src, dst);
+void Barrier::debug_check_rendering(Barrier const& barrier, BaseCmdBuffer const& cmdBuffer) {
+    auto const any = [&barrier](auto const& test) {
+        return std::ranges::any_of(barrier.memory, test)
+            || std::ranges::any_of(barrier.buffers, test)
+            || std::ranges::any_of(barrier.images, test);
     };
-
-    for(auto const& barrier : memoryBarriers)
-        check(barrier.srcStageMask, barrier.dstStageMask);
-    for(auto const& barrier : bufferBarriers)
-        check(barrier.srcStageMask, barrier.dstStageMask);
-    for(auto const& barrier : imageBarriers)
-        check(barrier.srcStageMask, barrier.dstStageMask);
-
-    CTH_CRITICAL(
-        !framebufferSpace,
-        "barriers inside a rendering must only use framebuffer space stages"
-    ) {}
-    CTH_CRITICAL(
-        srcStages && (flags & VK_DEPENDENCY_BY_REGION_BIT) == 0,
-        "barriers inside a rendering need VK_DEPENDENCY_BY_REGION_BIT"
-    ) {}
-    CTH_CRITICAL(
-        std::popcount(viewMask) > 1 && (flags & VK_DEPENDENCY_VIEW_LOCAL_BIT) == 0,
-        "barriers inside a rendering with more than one view need VK_DEPENDENCY_VIEW_LOCAL_BIT"
-    ) {}
-    auto const transfer = [](VkBufferMemoryBarrier2 const& barrier) {
-        return barrier.srcQueueFamilyIndex != barrier.dstQueueFamilyIndex;
+    auto const usesOtherStages = [](auto const& vkBarrier) {
+        constexpr VkPipelineStageFlags2 framebufferStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+            | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+            | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+            | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        return ((vkBarrier.srcStageMask | vkBarrier.dstStageMask) & ~framebufferStages) != 0;
     };
-    CTH_CRITICAL(
-        std::ranges::any_of(bufferBarriers, transfer),
-        "barriers inside a rendering have no queue family ownership transfer"
-    ) {}
-
+    auto const hasSrcStages = [](auto const& vkBarrier) {
+        return vkBarrier.srcStageMask != VK_PIPELINE_STAGE_2_NONE;
+    };
+    auto const transfers = [](auto const& vkBarrier) {
+        return vkBarrier.srcQueueFamilyIndex != vkBarrier.dstQueueFamilyIndex;
+    };
+    auto const transitions = [](VkImageMemoryBarrier2 const& vkBarrier) {
+        return vkBarrier.oldLayout != vkBarrier.newLayout;
+    };
     // a continuing secondary does not know the attachment images
-    auto const attached = [renderingPtr](VkImage vkImage) {
+    auto const attached = [renderingPtr = cmdBuffer.rendering()](VkImage vkImage) {
         if(renderingPtr == nullptr)
             return false;
         auto const uses = [vkImage](RenderingAttachment const& attachment) {
@@ -190,22 +124,38 @@ void Barrier::debug_check_rendering(
             || (renderingPtr->stencilAttachment.has_value()
                 && uses(*renderingPtr->stencilAttachment));
     };
+    auto const leavesLocalRead = [&attached](VkImageMemoryBarrier2 const& vkBarrier) {
+        return vkBarrier.newLayout != VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR
+            && vkBarrier.newLayout != VK_IMAGE_LAYOUT_GENERAL && attached(vkBarrier.image);
+    };
 
-    for(auto const& barrier : imageBarriers) {
-        CTH_CRITICAL(
-            barrier.oldLayout != barrier.newLayout,
-            "barriers inside a rendering have no layout transition"
-        ) {}
-        CTH_CRITICAL(
-            barrier.srcQueueFamilyIndex != barrier.dstQueueFamilyIndex,
-            "barriers inside a rendering have no queue family ownership transfer"
-        ) {}
-        CTH_CRITICAL(
-            attached(barrier.image) && barrier.newLayout != VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR
-            && barrier.newLayout != VK_IMAGE_LAYOUT_GENERAL,
-            "attachments inside a rendering must be in the rendering local read or general layout, got {}",
-            barrier.newLayout
-        ) {}
-    }
+    CTH_CRITICAL(
+        any(usesOtherStages),
+        "barriers inside a rendering must only use framebuffer space stages"
+    ) {}
+    CTH_CRITICAL(
+        (barrier.flags & VK_DEPENDENCY_BY_REGION_BIT) == 0 && any(hasSrcStages),
+        "barriers inside a rendering need VK_DEPENDENCY_BY_REGION_BIT"
+    ) {}
+    CTH_CRITICAL(
+        (barrier.flags & VK_DEPENDENCY_VIEW_LOCAL_BIT) == 0
+        && std::popcount(cmdBuffer.renderingViewMask()) > 1,
+        "barriers inside a rendering with more than one view need VK_DEPENDENCY_VIEW_LOCAL_BIT"
+    ) {}
+    CTH_CRITICAL(
+        std::ranges::any_of(barrier.buffers, transfers)
+        || std::ranges::any_of(barrier.images, transfers),
+        "barriers inside a rendering have no queue family ownership transfer"
+    ) {}
+    CTH_CRITICAL(
+        std::ranges::any_of(barrier.images, transitions),
+        "barriers inside a rendering have no layout transition"
+    ) {}
+    CTH_CRITICAL(
+        std::ranges::any_of(barrier.images, leavesLocalRead),
+        "attachments inside a rendering must be in the rendering local read or general layout, "
+        "got {}",
+        std::ranges::find_if(barrier.images, leavesLocalRead)->newLayout
+    ) {}
 }
 }

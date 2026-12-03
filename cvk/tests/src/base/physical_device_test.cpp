@@ -145,7 +145,7 @@ CVK_TEST(PhysicalDevice, uuid_is_the_device_uuid) {
 }
 
 CVK_TEST(PhysicalDevice, type_rank_prefers_discrete_integrated_virtual_cpu_other) {
-    constexpr auto rank = dev::device_type_rank;
+    constexpr auto rank = PhysicalDevice::typeRank;
     static_assert(rank(VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) == 0);
     static_assert(
         rank(VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) < rank(VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)

@@ -1,11 +1,8 @@
 #pragma once
 #include <volk.h>
 
-#include <cth/hash/hash_general.hpp>
-#include <cth/meta/concepts.hpp>
+#include <cth/hash/hash_aggregates.hpp>
 
-#include <cstddef>
-#include <functional>
 #include <optional>
 
 
@@ -62,24 +59,4 @@ struct SamplerConfig {
 };
 }
 
-namespace cvk::dev {
-[[nodiscard]] inline size_t hash(SamplerConfig const& config) noexcept {
-    return cth::hash::combine(
-        config.magFilter,
-        config.minFilter,
-        config.mipmapMode,
-        config.addressModeU,
-        config.addressModeV,
-        config.addressModeW,
-        config.mipLodBias,
-        config.minLod,
-        config.maxLod,
-        config.maxAnisotropy,
-        config.compareOp,
-        config.borderColor,
-        config.unnormalizedCoordinates
-    );
-}
-}
-
-CTH_HASH_OVERLOAD(cvk::SamplerConfig, cvk::dev::hash)
+CTH_HASH_AGGREGATE(cvk::SamplerConfig)

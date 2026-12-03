@@ -272,6 +272,7 @@ private:
     [[nodiscard]] std::pair<VkSurfaceFormatKHR, VkPresentModeKHR> pick(Config const&) const;
 
     void createImages();
+    void destroyImages();
 
     void forget();
 

@@ -79,6 +79,8 @@ public:
     }
 
 private:
+    void rawSubmit(std::span<VkSubmitInfo2 const> submitInfos, VkFence) const;
+
     QueueFamilyProperties _familyProperties;
     VolkDeviceTable const* _functionsPtr = nullptr;
 

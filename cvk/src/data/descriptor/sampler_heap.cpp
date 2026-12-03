@@ -2,14 +2,13 @@
 
 #include "cvk/base/core.hpp"
 #include "cvk/base/physical_device.hpp"
-#include "cvk/data/descriptor/heap_buffer.hpp"
+#include "cvk/utility/vk_exceptions.hpp"
 
-#include <cth/numeric.hpp>
+#include <algorithm>
 
 
 namespace cvk {
-SamplerHeap::SamplerHeap(Core const& core, Config const& config) : _buffer
-    {core, dev::HEAP_BUFFER_CONFIG},
+SamplerHeap::SamplerHeap(Core const& core, Config const& config) : BaseHeap{core},
     _config{config} {}
 
 SamplerHeap::SamplerHeap(Core const& core, Config const& config, create_t) : SamplerHeap{
@@ -19,41 +18,21 @@ SamplerHeap::SamplerHeap(Core const& core, Config const& config, create_t) : Sam
 
 void SamplerHeap::create() {
     Core::debug_check(core());
-    CTH_CRITICAL(_config.samplers == 0, "sampler heap must have at least one descriptor") {}
-
-    optDestroy();
 
     auto const& properties = core().physicalDevice().descriptorHeapProperties();
 
-    auto const stride = cth::num::align_to(
-        properties.samplerDescriptorSize,
-        properties.samplerDescriptorAlignment
+    BaseHeap::create(
+        Layout{
+            .name = "sampler",
+            .descriptors = _config.samplers,
+            .descriptorSize = properties.samplerDescriptorSize,
+            .descriptorAlignment = properties.samplerDescriptorAlignment,
+            .reservedAlignment = properties.samplerDescriptorAlignment,
+            .reservedSize = properties.minSamplerHeapReservedRange,
+            .alignment = properties.samplerHeapAlignment,
+            .maxSize = properties.maxSamplerHeapSize,
+        }
     );
-    auto const reservedOffset = cth::num::align_to(
-        _config.samplers * stride,
-        properties.samplerDescriptorAlignment
-    );
-    auto const reservedSize = properties.minSamplerHeapReservedRange;
-
-    dev::create_heap_buffer(
-        _buffer,
-        reservedOffset + reservedSize,
-        properties.samplerHeapAlignment,
-        properties.maxSamplerHeapSize,
-        "sampler"
-    );
-
-    _stride = stride;
-    _reservedOffset = reservedOffset;
-    _reservedSize = reservedSize;
-}
-
-void SamplerHeap::destroy() {
-    debug_check(*this);
-
-    _buffer.destroy();
-
-    forget();
 }
 
 void SamplerHeap::write(uint32_t idx, SamplerConfig const& sampler) {
@@ -64,17 +43,33 @@ void SamplerHeap::write(uint32_t idx, SamplerConfig const& sampler) {
         idx,
         _config.samplers
     ) {}
-    dev::write_descriptor(_buffer, idx * _stride, _stride, sampler);
-}
 
-VkBindHeapInfoEXT SamplerHeap::bindInfo() const {
-    debug_check(*this);
-    return dev::heap_bind_info(_buffer, _reservedOffset, _reservedSize);
-}
+    auto const limit = core().physicalDevice().limits().maxSamplerAnisotropy;
+    CTH_WARN(
+        sampler.maxAnisotropy > limit,
+        "maxAnisotropy clamped to the device limit {}, got {}",
+        limit,
+        sampler.maxAnisotropy
+    ) {}
 
-void SamplerHeap::forget() {
-    _stride = 0;
-    _reservedOffset = 0;
-    _reservedSize = 0;
+    auto info = sampler.createInfo();
+    info.maxAnisotropy = std::min(info.maxAnisotropy, limit);
+
+    auto const cellOffset = idx * stride();
+    auto const cell = this->cell(cellOffset);
+
+    auto const result = core().functions()->vkWriteSamplerDescriptorsEXT(
+        core().vkDevice(),
+        1,
+        &info,
+        &cell
+    );
+    CVK_RESULT_STABLE_THROW(
+        result != VK_SUCCESS,
+        result,
+        "failed to write the sampler descriptor"
+    ) {}
+
+    flushCell(cellOffset);
 }
 }
