@@ -2,13 +2,16 @@
 #include "jvk/data/heap_idx.hpp"
 #include "jvk/data/resource_heap.hpp"
 
+#include <cth/io/log.hpp>
 #include <cth/ptr/ref_wrapper.hpp>
 #include <imgui.h>
 #include <volk.h>
 
 #include <concepts>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 
 
 namespace cgfw {
@@ -115,6 +118,26 @@ public:
     [[nodiscard]] ImTextureRef texture(jvk::heap_idx<jvk::SampledImage> imageIdx) const;
 
 private:
+    /** `+ 1`: `ImTextureID_Invalid` is `0`, the heap index `0` is a valid cell */
+    [[nodiscard]] static constexpr ImTextureID toTextureId(jvk::heap_idx<jvk::SampledImage> idx) {
+        return ImTextureID{idx.get()} + 1;
+    }
+
+    [[nodiscard]] static constexpr jvk::heap_idx<jvk::SampledImage> toHeapIdx(ImTextureID id) {
+        CTH_CRITICAL(id == ImTextureID_Invalid, "the texture id must be valid") {}
+        return jvk::heap_idx<jvk::SampledImage>{static_cast<uint32_t>(id - 1)};
+    }
+
+    /**
+     * @return the clip rect in the framebuffer, `std::nullopt` -> nothing visible
+     */
+    [[nodiscard]] static std::optional<VkRect2D> toScissor(
+        ImVec4 const& clipRect,
+        ImVec2 offset,
+        ImVec2 scale,
+        VkExtent2D extent
+    );
+
     std::unique_ptr<dev::ImguiState> _state;
 
 public:

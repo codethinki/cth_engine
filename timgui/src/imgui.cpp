@@ -79,6 +79,12 @@ struct Texture {
      */
     Texture(jvk::Core const& core, ImTextureData const& data);
 
+    /**
+     * records the copy of the pixels, the fragment shader samples the image after it
+     * @details the stage keeps the staging buffer
+     */
+    void upload(jvk::Stage& stage, cmd_buffer auto& cmd, ImTextureData const& data) const;
+
     jvk::Image image;
     jvk::SampledImage sampled;
 };
@@ -93,8 +99,31 @@ struct DrawBuffers {
      */
     explicit DrawBuffers(cvk::Core const& core);
 
+    /**
+     * writes the vertices and the indices of every list, one list after the other
+     * @details a buffer is too small -> a new one with the next power of two of its elements
+     *  replaces it, the old one is destroyed at once
+     * @pre the gpu finished the frame before in the slot
+     */
+    void write(ImDrawData const& drawData);
+
     jvk::Buffer<ImDrawVert> vertices;
     jvk::Buffer<ImDrawIdx> indices;
+
+private:
+    template<class T>
+    static void reserve(
+        jvk::Buffer<T>& buffer,
+        cvk::BaseBuffer::Config const& config,
+        size_t count
+    );
+
+    template<class T>
+    static void writeLists(
+        cvk::Buffer<T> const& buffer,
+        ImVector<ImDrawList*> const& lists,
+        ImVector<T> ImDrawList::* member
+    );
 };
 
 /**
@@ -115,6 +144,24 @@ struct ImguiState {
      * @details makes the contexts current
      */
     ImguiState(jvk::Core const& core, cgfw::Window const& window, Imgui::Config const& config);
+
+    /**
+     * makes the ImGui and the ImPlot context the current ones
+     */
+    void makeCurrent() const {
+        ImGui::SetCurrentContext(context.get());
+        ImPlot::SetCurrentContext(plotContext.get());
+    }
+
+    /**
+     * @return the texture that the gpu has for the ImGui texture
+     * @pre the texture exists
+     */
+    [[nodiscard]] std::unique_ptr<Texture>& texture(ImTextureData const& data) {
+        auto const it = textures.find(&data);
+        CTH_CRITICAL(it == textures.end(), "the texture must exist") {}
+        return it->second;
+    }
 
     cth::ref_wrapper<jvk::Core const> core;
     cth::ref_wrapper<cgfw::Window const> window;
@@ -148,6 +195,13 @@ struct ImguiState {
     modifier_keys modifiers{};
 
     std::optional<cth::chrono::time_point_t> lastFrameOpt{}; ///< `std::nullopt` -> no frame yet
+
+private:
+    /** the config of the pipeline keeps the destroyed shaders: no second `create()` */
+    [[nodiscard]] static cvk::GraphicsPipeline createPipeline(
+        jvk::Core const& core,
+        Imgui::Config const& config
+    );
 };
 }
 
@@ -166,21 +220,19 @@ namespace {
     };
 
     /** mapped for the lifetime of the buffer: no map per frame */
-    constexpr cvk::BaseBuffer::Config VERTEX_CONFIG{
-        .usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        .memory = {
-            .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT
-            | VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
-        },
+    constexpr cvk::MemoryConfig DRAW_MEMORY{
+        .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT
+        | VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
     };
 
-    /** mapped for the lifetime of the buffer: no map per frame */
+    constexpr cvk::BaseBuffer::Config VERTEX_CONFIG{
+        .usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        .memory = DRAW_MEMORY,
+    };
+
     constexpr cvk::BaseBuffer::Config INDEX_CONFIG{
         .usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-        .memory = {
-            .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT
-            | VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
-        },
+        .memory = DRAW_MEMORY,
     };
 
     constexpr cvk::SamplerConfig SAMPLER_CONFIG{
@@ -205,149 +257,6 @@ namespace {
     };
 
     constexpr auto TEXTURE_OFFSET = static_cast<uint32_t>(offsetof(dev::Draw, texture));
-
-    void make_current(dev::ImguiState const& state) {
-        ImGui::SetCurrentContext(state.context.get());
-        ImPlot::SetCurrentContext(state.plotContext.get());
-    }
-
-    /** `+ 1`: `ImTextureID_Invalid` is `0`, the heap index `0` is a valid cell */
-    [[nodiscard]] constexpr ImTextureID to_texture_id(jvk::heap_idx<jvk::SampledImage> idx) {
-        return ImTextureID{idx.get()} + 1;
-    }
-
-    [[nodiscard]] constexpr jvk::heap_idx<jvk::SampledImage> to_heap_idx(ImTextureID id) {
-        CTH_CRITICAL(id == ImTextureID_Invalid, "the texture id must be valid") {}
-        return jvk::heap_idx<jvk::SampledImage>{static_cast<uint32_t>(id - 1)};
-    }
-
-    [[nodiscard]] constexpr std::optional<VkRect2D> to_scissor(
-        ImVec4 const& clipRect,
-        ImVec2 offset,
-        ImVec2 scale,
-        VkExtent2D extent
-    ) {
-        auto const width = static_cast<float>(extent.width);
-        auto const height = static_cast<float>(extent.height);
-        auto const minX = std::max((clipRect.x - offset.x) * scale.x, 0.f);
-        auto const minY = std::max((clipRect.y - offset.y) * scale.y, 0.f);
-        auto const maxX = std::min((clipRect.z - offset.x) * scale.x, width);
-        auto const maxY = std::min((clipRect.w - offset.y) * scale.y, height);
-        if(maxX <= minX || maxY <= minY)
-            return std::nullopt;
-
-        return VkRect2D{
-            .offset = {static_cast<int32_t>(minX), static_cast<int32_t>(minY)},
-            .extent = {static_cast<uint32_t>(maxX - minX), static_cast<uint32_t>(maxY - minY)},
-        };
-    }
-
-    /** the config of the pipeline keeps the destroyed shaders: no second `create()` */
-    [[nodiscard]] cvk::GraphicsPipeline create_pipeline(
-        jvk::Core const& core,
-        Imgui::Config const& config
-    ) {
-        cvk::Shader const vertex{core, VK_SHADER_STAGE_VERTEX_BIT, dev::shaders::IMGUI_VERT};
-        cvk::Shader const fragment{core, VK_SHADER_STAGE_FRAGMENT_BIT, dev::shaders::IMGUI_FRAG};
-
-        // `SRGB_TARGET` of imgui.vert
-        VkBool32 const srgbTarget = vkuFormatIsSRGB(config.colorFormat) ? VK_TRUE : VK_FALSE;
-        VkSpecializationMapEntry const srgbEntry{
-            .constantID = 0,
-            .offset = 0,
-            .size = sizeof(srgbTarget),
-        };
-        VkSpecializationInfo const specialization{
-            .mapEntryCount = 1,
-            .pMapEntries = &srgbEntry,
-            .dataSize = sizeof(srgbTarget),
-            .pData = &srgbTarget,
-        };
-
-        cvk::GraphicsPipeline::Config pipelineConfig{
-            .colorBlendAttachments = {BLENDING},
-            .colorFormats = {config.colorFormat},
-            .depthFormat = config.depthFormat,
-            .stencilFormat = config.stencilFormat,
-        };
-        pipelineConfig.rasterization.cullMode = VK_CULL_MODE_NONE;
-        pipelineConfig.multisample.rasterizationSamples = config.samples;
-        pipelineConfig.depthStencil.depthTestEnable = VK_FALSE;
-        pipelineConfig.depthStencil.depthWriteEnable = VK_FALSE;
-        pipelineConfig.addStage(vertex, &specialization).addStage(fragment);
-        pipelineConfig.descriptorMappings = core.resourceHeap().mappings();
-        pipelineConfig.descriptorMappings.append_range(core.samplerHeap().mappings());
-
-        return cvk::GraphicsPipeline{core, std::move(pipelineConfig), cvk::create};
-    }
-
-    void copy_pixels(
-        jvk::Stage& stage,
-        dev::cmd_buffer auto& cmd,
-        dev::Texture const& texture,
-        ImTextureData const& data
-    ) {
-        std::span<uint8_t const> const pixels{
-            data.Pixels,
-            static_cast<size_t>(data.GetSizeInBytes())
-        };
-        jvk::Buffer<uint8_t> staging{cmd.core(), STAGING_CONFIG, pixels.size()};
-        staging.write(pixels);
-
-        texture.image.copy(cmd, staging);
-        cmd.use(texture.sampled, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
-
-        stage.retain(std::move(staging));
-    }
-
-    /**
-     * makes room for the elements
-     * @details too small -> a new buffer with the next power of two of `count` elements replaces
-     *  it, the old one is destroyed at once: its last use was the frame before in the slot
-     * @param[out] buffer gets the new buffer
-     */
-    template<class T>
-    void reserve(
-        cvk::Core const& core,
-        jvk::Buffer<T>& buffer,
-        cvk::BaseBuffer::Config const& config,
-        size_t count
-    ) {
-        if(buffer.created() && buffer.elements() >= count)
-            return;
-
-        buffer = jvk::Buffer<T>{core, config, std::bit_ceil(count)};
-    }
-
-    /**
-     * writes the elements of the lists one after the other into the mapped memory of the buffer
-     * @pre the memory is mapped, the elements fit
-     */
-    template<class T>
-    void write_lists(
-        cvk::Buffer<T> const& buffer,
-        ImVector<ImDrawList*> const& lists,
-        ImVector<T> ImDrawList::* member
-    ) {
-        auto const mapped = buffer.memory()->mapped();
-        CTH_CRITICAL(mapped.empty(), "the memory of the buffer must be mapped") {}
-
-        auto out = mapped.begin();
-        size_t count = 0;
-        for(ImDrawList const* list : lists) {
-            std::span<T const> const elements{(list->*member).begin(), (list->*member).end()};
-            CTH_CRITICAL(
-                count + elements.size() > buffer.elements(),
-                "the elements must fit into the buffer, got {} of {}",
-                count + elements.size(),
-                buffer.elements()
-            ) {}
-            out = std::ranges::copy(std::as_bytes(elements), out).out;
-            count += elements.size();
-        }
-        // host coherent memory -> no flush, see `cvk::Memory::flush()`
-        buffer.flush({.size = count});
-    }
 }
 }
 
@@ -356,6 +265,51 @@ DrawBuffers::DrawBuffers(cvk::Core const& core) :
     vertices{core, VERTEX_CONFIG},
     indices{core, INDEX_CONFIG} {}
 
+void DrawBuffers::write(ImDrawData const& drawData) {
+    reserve(vertices, VERTEX_CONFIG, static_cast<size_t>(drawData.TotalVtxCount));
+    reserve(indices, INDEX_CONFIG, static_cast<size_t>(drawData.TotalIdxCount));
+    writeLists(vertices, drawData.CmdLists, &ImDrawList::VtxBuffer);
+    writeLists(indices, drawData.CmdLists, &ImDrawList::IdxBuffer);
+}
+
+template<class T>
+void DrawBuffers::reserve(
+    jvk::Buffer<T>& buffer,
+    cvk::BaseBuffer::Config const& config,
+    size_t count
+) {
+    if(buffer.created() && buffer.elements() >= count)
+        return;
+
+    buffer = jvk::Buffer<T>{buffer.core(), config, std::bit_ceil(count)};
+}
+
+template<class T>
+void DrawBuffers::writeLists(
+    cvk::Buffer<T> const& buffer,
+    ImVector<ImDrawList*> const& lists,
+    ImVector<T> ImDrawList::* member
+) {
+    auto const mapped = buffer.memory()->mapped();
+    CTH_CRITICAL(mapped.empty(), "the memory of the buffer must be mapped") {}
+
+    auto out = mapped.begin();
+    size_t count = 0;
+    for(ImDrawList const* list : lists) {
+        std::span<T const> const elements{(list->*member).begin(), (list->*member).end()};
+        CTH_CRITICAL(
+            count + elements.size() > buffer.elements(),
+            "the elements must fit into the buffer, got {} of {}",
+            count + elements.size(),
+            buffer.elements()
+        ) {}
+        out = std::ranges::copy(std::as_bytes(elements), out).out;
+        count += elements.size();
+    }
+    // host coherent memory -> no flush, see `cvk::Memory::flush()`
+    buffer.flush({.size = count});
+}
+
 Texture::Texture(jvk::Core const& core, ImTextureData const& data) :
     image{
         core,
@@ -363,6 +317,17 @@ Texture::Texture(jvk::Core const& core, ImTextureData const& data) :
         VkExtent2D{static_cast<uint32_t>(data.Width), static_cast<uint32_t>(data.Height)}
     },
     sampled{core.resourceHeap().insert(cvk::SampledImageDescriptor{image})} {}
+
+void Texture::upload(jvk::Stage& stage, cmd_buffer auto& cmd, ImTextureData const& data) const {
+    std::span<uint8_t const> const pixels{data.Pixels, static_cast<size_t>(data.GetSizeInBytes())};
+    jvk::Buffer<uint8_t> staging{cmd.core(), STAGING_CONFIG, pixels.size()};
+    staging.write(pixels);
+
+    image.copy(cmd, staging);
+    cmd.use(sampled, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+
+    stage.retain(std::move(staging));
+}
 
 ImguiState::ImguiState(
     jvk::Core const& core,
@@ -373,12 +338,12 @@ ImguiState::ImguiState(
     window{window},
     iniFile{std::from_range, config.iniFile.u8string()},
     context{ImGui::CreateContext()},
-    pipeline{create_pipeline(core, config)},
+    pipeline{createPipeline(core, config)},
     sampler{core.samplerHeap().insert(SAMPLER_CONFIG)} {
     // ImPlot allocates through the current ImGui context
     ImGui::SetCurrentContext(context.get());
     plotContext.reset(ImPlot::CreateContext());
-    make_current(*this);
+    makeCurrent();
 
     auto& io = ImGui::GetIO();
     io.BackendPlatformName = "timgui_cgfw";
@@ -387,6 +352,44 @@ ImguiState::ImguiState(
         | ImGuiBackendFlags_RendererHasVtxOffset;
     io.IniFilename = iniFile.empty() ? nullptr : iniFile.c_str();
     io.Fonts->TexDesiredFormat = ImTextureFormat_RGBA32;
+}
+
+cvk::GraphicsPipeline ImguiState::createPipeline(
+    jvk::Core const& core,
+    Imgui::Config const& config
+) {
+    cvk::Shader const vertex{core, VK_SHADER_STAGE_VERTEX_BIT, shaders::IMGUI_VERT};
+    cvk::Shader const fragment{core, VK_SHADER_STAGE_FRAGMENT_BIT, shaders::IMGUI_FRAG};
+
+    // `SRGB_TARGET` of imgui.vert
+    VkBool32 const srgbTarget = vkuFormatIsSRGB(config.colorFormat) ? VK_TRUE : VK_FALSE;
+    VkSpecializationMapEntry const srgbEntry{
+        .constantID = 0,
+        .offset = 0,
+        .size = sizeof(srgbTarget),
+    };
+    VkSpecializationInfo const specialization{
+        .mapEntryCount = 1,
+        .pMapEntries = &srgbEntry,
+        .dataSize = sizeof(srgbTarget),
+        .pData = &srgbTarget,
+    };
+
+    cvk::GraphicsPipeline::Config pipelineConfig{
+        .colorBlendAttachments = {BLENDING},
+        .colorFormats = {config.colorFormat},
+        .depthFormat = config.depthFormat,
+        .stencilFormat = config.stencilFormat,
+    };
+    pipelineConfig.rasterization.cullMode = VK_CULL_MODE_NONE;
+    pipelineConfig.multisample.rasterizationSamples = config.samples;
+    pipelineConfig.depthStencil.depthTestEnable = VK_FALSE;
+    pipelineConfig.depthStencil.depthWriteEnable = VK_FALSE;
+    pipelineConfig.addStage(vertex, &specialization).addStage(fragment);
+    pipelineConfig.descriptorMappings = core.resourceHeap().mappings();
+    pipelineConfig.descriptorMappings.append_range(core.samplerHeap().mappings());
+
+    return cvk::GraphicsPipeline{core, std::move(pipelineConfig), cvk::create};
 }
 }
 
@@ -416,27 +419,21 @@ void Imgui::upload(jvk::Stage& stage, dev::cmd_buffer auto& cmd, ImDrawData& dra
                 CTH_CRITICAL(state.textures.contains(&data), "the texture must be new") {}
 
                 auto texture = std::make_unique<dev::Texture>(state.core, data);
-                copy_pixels(stage, cmd, *texture, data);
-                data.SetTexID(to_texture_id(texture->sampled.idx()));
+                texture->upload(stage, cmd, data);
+                data.SetTexID(toTextureId(texture->sampled.idx()));
                 state.textures.emplace(&data, std::move(texture));
                 data.SetStatus(ImTextureStatus_OK);
                 break;
             }
             case ImTextureStatus_WantUpdates: {
-                auto const textureIt = state.textures.find(&data);
-                CTH_CRITICAL(textureIt == state.textures.end(), "the texture must exist") {}
-
-                copy_pixels(stage, cmd, *textureIt->second, data);
+                state.texture(data)->upload(stage, cmd, data);
                 data.SetStatus(ImTextureStatus_OK);
                 break;
             }
             case ImTextureStatus_WantDestroy: {
-                auto const textureIt = state.textures.find(&data);
-                CTH_CRITICAL(textureIt == state.textures.end(), "the texture must exist") {}
-
                 // frames in flight may still sample it: the stage keeps the heap cell and the image
-                auto const texture = std::move(textureIt->second);
-                state.textures.erase(textureIt);
+                auto const texture = std::move(state.texture(data));
+                state.textures.erase(&data);
                 stage.retain(std::move(texture->sampled));
                 stage.retain(std::move(texture->image));
 
@@ -460,22 +457,17 @@ void Imgui::draw(jvk::Stage& stage, dev::cmd_buffer auto& cmd, ImDrawData const&
         return;
 
     auto& state = *_state;
-    cvk::Core const& vk = *state.core;
 
     // the gpu finished the frame before in the slot: its buffers are free to overwrite
     auto const frameSlots = stage.graph().config().frameSlots;
     while(state.drawBuffers.size() < frameSlots)
-        state.drawBuffers.emplace_back(vk);
-    auto& [vertices, indices] = state.drawBuffers[stage.slot()];
-
-    reserve(vk, vertices, VERTEX_CONFIG, static_cast<size_t>(drawData.TotalVtxCount));
-    reserve(vk, indices, INDEX_CONFIG, static_cast<size_t>(drawData.TotalIdxCount));
-    write_lists(vertices, drawData.CmdLists, &ImDrawList::VtxBuffer);
-    write_lists(indices, drawData.CmdLists, &ImDrawList::IdxBuffer);
+        state.drawBuffers.emplace_back(*state.core);
+    auto& buffers = state.drawBuffers[stage.slot()];
+    buffers.write(drawData);
 
     ImVec2 const scale{2.f / drawData.DisplaySize.x, 2.f / drawData.DisplaySize.y};
     dev::Draw const push{
-        .vertices = vertices.address(),
+        .vertices = buffers.vertices.address(),
         .scale = scale,
         .translate = {
             -1.f - drawData.DisplayPos.x * scale.x,
@@ -488,7 +480,7 @@ void Imgui::draw(jvk::Stage& stage, dev::cmd_buffer auto& cmd, ImDrawData const&
     // the render state: at the start and for `ImDrawCallback_ResetRenderState`
     auto const bindState = [&] {
         cmd.bind(state.pipeline);
-        cmd.bindIndices(indices);
+        cmd.bindIndices(buffers.indices);
         cmd.setViewport(extent);
         cmd.pushData(push);
     };
@@ -507,7 +499,7 @@ void Imgui::draw(jvk::Stage& stage, dev::cmd_buffer auto& cmd, ImDrawData const&
                 continue;
             }
 
-            auto const scissorOpt = to_scissor(
+            auto const scissorOpt = toScissor(
                 drawCmd.ClipRect,
                 drawData.DisplayPos,
                 drawData.FramebufferScale,
@@ -517,7 +509,7 @@ void Imgui::draw(jvk::Stage& stage, dev::cmd_buffer auto& cmd, ImDrawData const&
                 continue;
 
             cmd.setScissor(*scissorOpt);
-            cmd.pushData(to_heap_idx(drawCmd.GetTexID()), TEXTURE_OFFSET);
+            cmd.pushData(toHeapIdx(drawCmd.GetTexID()), TEXTURE_OFFSET);
             cmd.drawIndexed(
                 drawCmd.ElemCount,
                 1,
@@ -531,7 +523,28 @@ void Imgui::draw(jvk::Stage& stage, dev::cmd_buffer auto& cmd, ImDrawData const&
 }
 
 ImTextureRef Imgui::texture(jvk::heap_idx<jvk::SampledImage> imageIdx) const {
-    return ImTextureRef{to_texture_id(imageIdx)};
+    return ImTextureRef{toTextureId(imageIdx)};
+}
+
+std::optional<VkRect2D> Imgui::toScissor(
+    ImVec4 const& clipRect,
+    ImVec2 offset,
+    ImVec2 scale,
+    VkExtent2D extent
+) {
+    auto const width = static_cast<float>(extent.width);
+    auto const height = static_cast<float>(extent.height);
+    auto const minX = std::max((clipRect.x - offset.x) * scale.x, 0.f);
+    auto const minY = std::max((clipRect.y - offset.y) * scale.y, 0.f);
+    auto const maxX = std::min((clipRect.z - offset.x) * scale.x, width);
+    auto const maxY = std::min((clipRect.w - offset.y) * scale.y, height);
+    if(maxX <= minX || maxY <= minY)
+        return std::nullopt;
+
+    return VkRect2D{
+        .offset = {static_cast<int32_t>(minX), static_cast<int32_t>(minY)},
+        .extent = {static_cast<uint32_t>(maxX - minX), static_cast<uint32_t>(maxY - minY)},
+    };
 }
 
 Imgui::Imgui(Imgui&&) noexcept = default;
@@ -548,7 +561,7 @@ Imgui::Frame::Frame(Imgui& imgui) : _imgui{imgui} {
     CTH_CRITICAL(dev::frameExists, "no frame of any imgui may exist") {}
 
     auto& state = *imgui._state;
-    make_current(state);
+    state.makeCurrent();
     auto& io = ImGui::GetIO();
 
     auto const extent = state.window->extent();
@@ -569,7 +582,7 @@ Imgui::Frame::Frame(Imgui& imgui) : _imgui{imgui} {
 
 Imgui::Frame::~Frame() {
     if(!_rendered) {
-        make_current(*_imgui->_state);
+        _imgui->_state->makeCurrent();
         ImGui::EndFrame();
     }
     dev::frameExists = false;
@@ -578,7 +591,7 @@ Imgui::Frame::~Frame() {
 ImDrawData& Imgui::Frame::render() {
     CTH_CRITICAL(_rendered, "render() must not be called twice") {}
 
-    make_current(*_imgui->_state);
+    _imgui->_state->makeCurrent();
     ImGui::Render();
     _rendered = true;
     return *ImGui::GetDrawData();
