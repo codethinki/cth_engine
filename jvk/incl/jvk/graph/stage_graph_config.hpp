@@ -3,8 +3,10 @@
 
 #include <cth/io/log.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <ranges>
 #include <vector>
 
 
@@ -51,12 +53,30 @@ struct StageGraphConfig {
     size_t frameSlots = 2;
 
     /**
+     * @return number of the first frame: `1 +` the largest `StageWait::frameOffset`
+     */
+    [[nodiscard]] constexpr uint64_t firstFrameNumber() const {
+        uint32_t maxOffset = 0;
+        for(auto const& stage : stages)
+            for(auto const& wait : stage.waits)
+                maxOffset = std::max(maxOffset, wait.frameOffset);
+        return uint64_t{maxOffset} + 1;
+    }
+
+    /**
      * checks the config
      * @details checks:
      * - the waits name stages of the config
      * - the waits with `frameOffset == 0` form no cycle
      */
     static constexpr void debug_check(StageGraphConfig const&);
+
+private:
+    /**
+     * @return the waits with `frameOffset == 0` form a cycle
+     * @pre the waits name stages of the config
+     */
+    [[nodiscard]] constexpr bool hasWaitCycle() const;
 };
 }
 
@@ -65,23 +85,29 @@ constexpr void StageGraphConfig::debug_check(StageGraphConfig const& config) {
     CTH_CRITICAL(config.frameSlots == 0, "frameSlots must be > 0") {}
 
     auto const stageCount = config.stages.size();
+    auto const waits = config.stages | std::views::transform(&StageConfig::waits)
+        | std::views::join;
+    auto const unknown = [stageCount](StageWait const& wait) { return wait.stageId >= stageCount; };
+    CTH_CRITICAL(
+        std::ranges::any_of(waits, unknown),
+        "the waits must name stages of the config, got {} for {} stages",
+        (*std::ranges::find_if(waits, unknown)).stageId,
+        stageCount
+    ) {}
+    CTH_CRITICAL(config.hasWaitCycle(), "the waits with frameOffset == 0 must form no cycle") {}
+}
+
+constexpr bool StageGraphConfig::hasWaitCycle() const {
     // the waits with frameOffset == 0 per stage
-    std::vector<size_t> waitCounts(stageCount, 0);
-    for(size_t stageId = 0; stageId < stageCount; ++stageId)
-        for(auto const& wait : config.stages[stageId].waits) {
-            CTH_CRITICAL(
-                wait.stageId >= stageCount,
-                "the waits must name stages of the config, got {} for {} stages",
-                wait.stageId,
-                stageCount
-            ) {}
+    std::vector<size_t> waitCounts(stages.size(), 0);
+    for(size_t stageId = 0; stageId < stages.size(); ++stageId)
+        for(auto const& wait : stages[stageId].waits)
             if(wait.frameOffset == 0)
                 ++waitCounts[stageId];
-        }
 
     // removes the stages without open waits until none is left, a rest is a cycle
     std::vector<size_t> ready{};
-    for(size_t stageId = 0; stageId < stageCount; ++stageId)
+    for(size_t stageId = 0; stageId < stages.size(); ++stageId)
         if(waitCounts[stageId] == 0)
             ready.push_back(stageId);
 
@@ -91,12 +117,11 @@ constexpr void StageGraphConfig::debug_check(StageGraphConfig const& config) {
         ready.pop_back();
         ++removed;
 
-        for(size_t stageId = 0; stageId < stageCount; ++stageId)
-            for(auto const& wait : config.stages[stageId].waits)
+        for(size_t stageId = 0; stageId < stages.size(); ++stageId)
+            for(auto const& wait : stages[stageId].waits)
                 if(wait.frameOffset == 0 && wait.stageId == doneId && --waitCounts[stageId] == 0)
                     ready.push_back(stageId);
     }
-
-    CTH_CRITICAL(removed != stageCount, "the waits with frameOffset == 0 must form no cycle") {}
+    return removed != stages.size();
 }
 }

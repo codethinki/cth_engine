@@ -34,9 +34,7 @@ Swapchain::Swapchain(
     _core{core},
     _presentQueue{presentQueue},
     _surface{surface},
-    _framesInFlight{framesInFlight} {
-    CTH_CRITICAL(framesInFlight == 0, "framesInFlight must be > 0") {}
-}
+    _framesInFlight{framesInFlight} { Presenter::debug_check_frames_in_flight(framesInFlight); }
 
 void Swapchain::create(Config config, VkExtent2D extent) {
     optDestroy();

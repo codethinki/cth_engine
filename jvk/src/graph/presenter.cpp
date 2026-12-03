@@ -18,45 +18,13 @@
 
 
 namespace jvk {
-namespace {
-    /**
-     * @return count of the acquired images that allow a blocking acquire:
-     *  VUID-vkAcquireNextImageKHR-swapchain-01802
-     */
-    [[nodiscard]] uint32_t blocking_acquire_limit(cvk::Swapchain const& swapchain) {
-        cvk::Swapchain::debug_check(swapchain);
-        auto const capabilities = swapchain.surface().capabilities(
-            swapchain.core().physicalDevice()
-        );
-        auto const imageCount = swapchain.imageCount();
-        return imageCount - std::min(capabilities.minImageCount, imageCount);
-    }
-
-    template<class T>
-    [[nodiscard]] constexpr bool holds(auto const& variant) {
-        return std::holds_alternative<T>(variant);
-    }
-
-    /**
-     * @return the queue operations of the present are enqueued: its fence signals
-     * @details the rejected presents too: "the set of queue operations is still considered to be
-     *  enqueued", see `vkQueuePresentKHR()`
-     */
-    [[nodiscard]] constexpr bool enqueued(VkResult result) {
-        return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR
-            || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR
-            || result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-            || result == VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT;
-    }
-}
-
 Presenter::Presenter(Queue& presentQueue, cvk::Swapchain& swapchain, uint32_t framesInFlight) :
     _queue{presentQueue},
     _swapchain{swapchain},
-    _blockingAcquireLimit{blocking_acquire_limit(swapchain)},
+    _blockingAcquireLimit{blockingAcquireLimit(swapchain)},
     _reuses(framesInFlight, Free{}),
     _pendingFences(swapchain.imageCount(), false) {
-    CTH_CRITICAL(framesInFlight == 0, "framesInFlight must be > 0") {}
+    debug_check_frames_in_flight(framesInFlight);
 
     _acquireSemaphores.reserve(framesInFlight);
     for(uint32_t i = 0; i < framesInFlight; ++i)
@@ -105,7 +73,7 @@ cth::co::executor_task<std::optional<Presenter::AcquiredImage>> Presenter::acqui
 
             if(_fallback)
                 fallbackValue = _fallbacks;
-            else if(std::ranges::all_of(_reuses, holds<Held, reuse_t>))
+            else if(std::ranges::all_of(_reuses, holds<Held>))
                 handBackValue = _handBacks.value() + 1;
         }
 
@@ -133,8 +101,10 @@ cth::co::executor_task<std::optional<Presenter::AcquiredImage>> Presenter::acqui
 }
 
 cth::co::executor_task<void> Presenter::present(AcquiredImage image) {
-    CTH_CRITICAL(image._presenter.get() != this, "the image must be of this presenter") {}
-    auto const [imageIdx, acquireNumber, wait] = image._presenter.get_deleter();
+    debug_check_image(*this, image);
+    auto const imageIdx = image.imageIdx();
+    auto const acquireNumber = image.acquireNumber();
+    auto const* const semaphorePtr = image.acquireSemaphore();
     // the present hands the image back
     static_cast<void>(image._presenter.release());
 
@@ -178,9 +148,8 @@ cth::co::executor_task<void> Presenter::present(AcquiredImage image) {
         // references
         _pendingFences[imageIdx] = true;
         --_acquiredImages;
-        if(auto const* const semaphorePtr =
-            std::get_if<cth::ref_wrapper<cvk::Semaphore const>>(&wait))
-            _reuses[semaphoreIdx(**semaphorePtr)] = Presented{imageIdx};
+        if(semaphorePtr != nullptr)
+            _reuses[semaphoreIdx(*semaphorePtr)] = Presented{imageIdx};
     } else
         // not enqueued: the image stays acquired, the acquire semaphore stays held, no end of the
         // gpu work of its submit is known
@@ -197,7 +166,7 @@ cth::co::executor_task<void> Presenter::present(AcquiredImage image) {
 }
 
 void Presenter::drop(AcquiredImage image) {
-    CTH_CRITICAL(image._presenter.get() != this, "the image must be of this presenter") {}
+    debug_check_image(*this, image);
     auto const ready = image.ready();
     auto const [imageIdx, acquireNumber, wait] = image._presenter.get_deleter();
     static_cast<void>(image._presenter.release());
@@ -207,16 +176,11 @@ void Presenter::drop(AcquiredImage image) {
 
 bool Presenter::finished() const {
     std::vector<SemaphoreSubmitInfo> readyPoints{};
-    std::vector<uint32_t> pendingIndices{};
     {
         std::scoped_lock const lock{_mutex};
         // a present hands back after vkQueuePresentKHR()
         if(_handedBack.value() != _acquires || _unenqueuedPresents != 0)
             return false;
-
-        for(uint32_t imageIdx = 0; imageIdx < _pendingFences.size(); ++imageIdx)
-            if(_pendingFences[imageIdx])
-                pendingIndices.push_back(imageIdx);
 
         for(auto const& reuse : _reuses)
             if(auto const* const readyPtr = std::get_if<SemaphoreSubmitInfo>(&reuse))
@@ -234,7 +198,7 @@ bool Presenter::finished() const {
             }
         )
         && std::ranges::all_of(
-            pendingIndices,
+            pendingFences(),
             [this](uint32_t imageIdx) { return _swapchain->presentFence(imageIdx).signaled(); }
         );
 }
@@ -256,10 +220,10 @@ cth::co::executor_task<Presenter::try_t> Presenter::tryInStrand() {
     if(!semaphoreIdxOpt.has_value()) {
         std::scoped_lock const lock{_mutex};
         // a present fence signals soon after the gpu work, a ready point can be far
-        if(std::ranges::any_of(_reuses, holds<Presented, reuse_t>))
+        if(std::ranges::any_of(_reuses, holds<Presented>))
             co_return startFallback(std::nullopt);
 
-        auto const readyIt = std::ranges::find_if(_reuses, holds<SemaphoreSubmitInfo, reuse_t>);
+        auto const readyIt = std::ranges::find_if(_reuses, holds<SemaphoreSubmitInfo>);
         if(readyIt != _reuses.end())
             co_return std::get<SemaphoreSubmitInfo>(*readyIt);
         // every semaphore is held again
@@ -268,15 +232,11 @@ cth::co::executor_task<Presenter::try_t> Presenter::tryInStrand() {
 
     // without the lock: the strand serializes the swapchain, only the tries and the fallback take
     // a free semaphore
-    auto const& semaphore = _acquireSemaphores[*semaphoreIdxOpt];
-    auto const acquired = _swapchain->acquire(semaphore, 0);
+    auto const acquired = _swapchain->acquire(_acquireSemaphores[*semaphoreIdxOpt], 0);
 
     std::scoped_lock const lock{_mutex};
-    if(acquired.imageIndex.has_value()) {
-        _reuses[*semaphoreIdxOpt] = Held{};
-        ++_acquiredImages;
-        co_return handOut(*acquired.imageIndex, cth::ref_wrapper{semaphore});
-    }
+    if(acquired.imageIndex.has_value())
+        co_return handOut(*acquired.imageIndex, *semaphoreIdxOpt);
     if(acquired.result == VK_ERROR_OUT_OF_DATE_KHR) {
         _outOfDate = true;
         co_return Retry{};
@@ -331,14 +291,8 @@ cth::co::executor_task<std::optional<Presenter::AcquiredImage>> Presenter::fallb
         if(error != nullptr)
             std::rethrow_exception(error);
 
-        if(acquiredOpt.has_value() && acquiredOpt->imageIndex.has_value()) {
-            _reuses[*semaphoreIdxOpt] = Held{};
-            ++_acquiredImages;
-            co_return handOut(
-                *acquiredOpt->imageIndex,
-                cth::ref_wrapper{_acquireSemaphores[*semaphoreIdxOpt]}
-            );
-        }
+        if(acquiredOpt.has_value() && acquiredOpt->imageIndex.has_value())
+            co_return handOut(*acquiredOpt->imageIndex, *semaphoreIdxOpt);
 
         if(acquiredOpt.has_value() && acquiredOpt->result == VK_ERROR_OUT_OF_DATE_KHR)
             _outOfDate = true;
@@ -356,7 +310,7 @@ std::optional<size_t> Presenter::recycle() {
     std::vector<bool> pendingFences{};
     {
         std::scoped_lock const lock{_mutex};
-        auto const freeIt = std::ranges::find_if(_reuses, holds<Free, reuse_t>);
+        auto const freeIt = std::ranges::find_if(_reuses, holds<Free>);
         if(freeIt != _reuses.end())
             return static_cast<size_t>(freeIt - _reuses.begin());
         reuses = _reuses;
@@ -407,7 +361,7 @@ size_t Presenter::awaitPresentFence() {
         uint32_t imageIdx = 0;
         {
             std::scoped_lock const lock{_mutex};
-            auto const presentedIt = std::ranges::find_if(_reuses, holds<Presented, reuse_t>);
+            auto const presentedIt = std::ranges::find_if(_reuses, holds<Presented>);
             CTH_CRITICAL(
                 presentedIt == _reuses.end(),
                 "an acquire semaphore must wait for a present fence"
@@ -448,6 +402,12 @@ auto Presenter::handOut(uint32_t imageIdx, wait_t wait) -> AcquiredImage {
     return AcquiredImage{*this, imageIdx, ++_acquires, std::move(wait)};
 }
 
+auto Presenter::handOut(uint32_t imageIdx, size_t semaphoreIdx) -> AcquiredImage {
+    _reuses[semaphoreIdx] = Held{};
+    ++_acquiredImages;
+    return handOut(imageIdx, cth::ref_wrapper{_acquireSemaphores[semaphoreIdx]});
+}
+
 auto Presenter::startFallback(std::optional<size_t> semaphoreIdxOpt) -> Fallback {
     _fallback = true;
     ++_fallbacks;
@@ -476,17 +436,29 @@ void Presenter::spare(
     wait_t const& wait,
     std::optional<SemaphoreSubmitInfo> const& readyOpt
 ) {
-    using semaphore_ref_t = cth::ref_wrapper<cvk::Semaphore const>;
-
     std::scoped_lock const lock{_mutex};
     // the ready point frees the acquire semaphore once reached, the spare waits for it instead
     if(readyOpt.has_value())
-        if(auto const* const semaphorePtr = std::get_if<semaphore_ref_t>(&wait))
-            _reuses[semaphoreIdx(**semaphorePtr)] = *readyOpt;
+        if(auto const* const semaphorePtr = acquireSemaphore(wait))
+            _reuses[semaphoreIdx(*semaphorePtr)] = *readyOpt;
 
     _spares.push_back(
         Spare{.imageIdx = imageIdx, .wait = readyOpt.has_value() ? wait_t{*readyOpt} : wait}
     );
     handBack(acquireNumber);
+}
+
+uint32_t Presenter::blockingAcquireLimit(cvk::Swapchain const& swapchain) {
+    cvk::Swapchain::debug_check(swapchain);
+    auto const capabilities = swapchain.surface().capabilities(swapchain.core().physicalDevice());
+    auto const imageCount = swapchain.imageCount();
+    return imageCount - std::min(capabilities.minImageCount, imageCount);
+}
+
+bool Presenter::enqueued(VkResult result) {
+    return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR
+        || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR
+        || result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
+        || result == VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT;
 }
 }

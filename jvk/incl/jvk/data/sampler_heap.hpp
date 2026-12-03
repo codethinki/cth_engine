@@ -136,10 +136,20 @@ public:
     SamplerHeap(SamplerHeap&& other) noexcept = default;
     SamplerHeap& operator=(SamplerHeap const& other) = delete;
     SamplerHeap& operator=(SamplerHeap&& other) noexcept = default;
+
+    /**
+     * checks that the cell has a handle
+     * @details the caller holds the mutex of the heap
+     */
+    static void debug_check_in_use(SamplerHeap const&, uint32_t idx);
 };
 }
 
 namespace jvk {
+inline void SamplerHeap::debug_check_in_use(SamplerHeap const& heap, uint32_t idx) {
+    CTH_CRITICAL(heap._slots[idx].refs == 0, "the cell {} must be in use", idx) {}
+}
+
 /**
  * handle of a sampler cell, for `Stasis`
  */

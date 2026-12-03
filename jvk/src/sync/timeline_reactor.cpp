@@ -25,7 +25,6 @@ void TimelineReactor::create() {
     optDestroy();
 
     _wake.create();
-    _error = {};
 
     try {
         _thread = std::jthread{[this](std::stop_token stop) { run(std::move(stop)); }};
@@ -37,7 +36,7 @@ void TimelineReactor::create() {
 }
 
 void TimelineReactor::destroy() {
-    CTH_CRITICAL(!created(), "reactor must be created") {}
+    debug_check(*this);
 
     {
         std::scoped_lock const lock{*_mutexPtr};
@@ -63,13 +62,13 @@ void TimelineReactor::destroy() {
     _thread.join();
     _thread = {};
 
-    _pending.clear();
-    _error = {};
     _wake.destroy();
+
+    forget();
 }
 
 void TimelineReactor::await(VkSemaphore vkSemaphore, Waiter& waiter) const {
-    CTH_CRITICAL(!created(), "reactor must be created") {}
+    debug_check(*this);
     CTH_CRITICAL(vkSemaphore == VK_NULL_HANDLE, "the semaphore must not be VK_NULL_HANDLE") {}
     CTH_CRITICAL(waiter.contextPtr == nullptr, "the waiter must have the context of its caller") {}
 
@@ -206,6 +205,11 @@ void TimelineReactor::run(std::stop_token stop) {
         if(error)
             return;
     }
+}
+
+void TimelineReactor::forget() {
+    _pending.clear();
+    _error = {};
 }
 
 void TimelineReactor::wake() const { _wake.signal(); }

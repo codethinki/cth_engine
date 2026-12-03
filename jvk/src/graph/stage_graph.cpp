@@ -2,7 +2,6 @@
 
 #include "jvk/base/core.hpp"
 #include "jvk/base/queue.hpp"
-#include "jvk/sync/family_transfer.hpp"
 #include "jvk/utility/exception.hpp"
 
 #include "cvk/data/buffer/base_buffer.hpp"
@@ -31,14 +30,6 @@ using std::span;
 using std::vector;
 
 namespace {
-    [[nodiscard]] uint64_t first_frame_number(StageGraphConfig const& config) {
-        uint64_t maxOffset = 0;
-        for(auto const& stage : config.stages)
-            for(auto const& wait : stage.waits)
-                maxOffset = std::max<uint64_t>(maxOffset, wait.frameOffset);
-        return maxOffset + 1;
-    }
-
     constexpr ImageState PRESENT_STATE{
         .layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
         .scope = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
@@ -52,27 +43,14 @@ namespace {
         .mipLevels = 1,
     };
 
-    /** `src` waits for the stages of the first use, no access: like `cvk::layout_transition()` */
-    [[nodiscard]] constexpr cvk::ImageBarrierInfo from_undefined(
-        ImageState const& first,
-        uint32_t mipLevel
-    ) {
-        return cvk::ImageBarrierInfo{
-            .src = {.stages = first.scope.stages},
-            .dst = first.scope,
-            .newLayout = first.layout,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .firstMipLevel = mipLevel,
-            .mipLevels = 1,
-        };
-    }
-
+    /** the `src` of an acquire half waits for the release wait of the submit */
+    constexpr cvk::BarrierScope ACQUIRE_SRC{.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
 }
 
 StageGraph::StageGraph(Core& core, Config config) :
     _core{core},
     _config{std::move(config)},
-    _firstFrameNumber{first_frame_number(_config)},
+    _firstFrameNumber{_config.firstFrameNumber()},
     _frameNumber{_firstFrameNumber - 1} {
     Core::debug_check(core);
     Config::debug_check(_config);
@@ -239,7 +217,7 @@ void StageGraph::endPrimary(PrimaryCmdBuffer& primary) {
 void StageGraph::detachSubmission(Stage& stage, Stage::Status targetStatus) noexcept {
     auto& stageSlot = *stage._stageSlot;
     CTH_CRITICAL(&*stageSlot.graph != this, "the stage must be of this graph") {}
-    CTH_CRITICAL(stage._status != Stage::Status::UNSUBMITTED, "the stage must be unsubmitted") {}
+    Stage::debug_check_unsubmitted(stage);
 
     // a failure: the stage stays unsubmitted, the next nextFrame() rethrows the error,
     // ~StageGraph() skips the stage
@@ -371,7 +349,7 @@ cth::co::executor_task<void> StageGraph::submission(
             info.cmdBuffers.clear();
             // the present semaphores of a failed submit: no present waits for them
             info.binarySignals.clear();
-            return dev::skip_submit(queue, info, _submissions);
+            return queue.skipSubmit(info, _submissions);
         }();
         co_await std::move(skip);
 
@@ -434,7 +412,7 @@ void StageGraph::append(
 
         auto const lastOpt = _states.last(vkImage, mipLevel);
         if(!lastOpt.has_value()) {
-            prologue.add(vkImage, aspectMask, from_undefined(*firstOpt, mipLevel));
+            prologue.add(vkImage, aspectMask, fromUndefined(*firstOpt, mipLevel));
             continue;
         }
 
@@ -446,7 +424,7 @@ void StageGraph::append(
         _states.erase(vkImage, mipLevel);
 
         if(recording.discards(vkImage, mipLevel) || lastOpt->layout == VK_IMAGE_LAYOUT_UNDEFINED) {
-            prologue.add(vkImage, aspectMask, from_undefined(*firstOpt, mipLevel));
+            prologue.add(vkImage, aspectMask, fromUndefined(*firstOpt, mipLevel));
             continue;
         }
 
@@ -454,12 +432,12 @@ void StageGraph::append(
         releases[lastQueuePtr].add(
             vkImage,
             aspectMask,
-            dev::release_half(*lastOpt, *firstOpt, lastFamily, family, mipLevel)
+            releaseHalf(*lastOpt, *firstOpt, lastFamily, family, mipLevel)
         );
         prologue.add(
             vkImage,
             aspectMask,
-            dev::acquire_half(*lastOpt, *firstOpt, lastFamily, family, mipLevel)
+            acquireHalf(*lastOpt, *firstOpt, lastFamily, family, mipLevel)
         );
     }
 
@@ -477,8 +455,8 @@ void StageGraph::append(
         _states.erase(vkBuffer);
 
         auto const lastFamily = lastQueuePtr->vk().familyIndex();
-        releases[lastQueuePtr].add(vkBuffer, dev::release_half(*lastOpt, lastFamily, family));
-        prologue.add(vkBuffer, dev::acquire_half(*firstOpt, lastFamily, family));
+        releases[lastQueuePtr].add(vkBuffer, releaseHalf(*lastOpt, lastFamily, family));
+        prologue.add(vkBuffer, acquireHalf(*firstOpt, lastFamily, family));
     }
 
     _states.append(recording, prologue);
@@ -505,7 +483,7 @@ void StageGraph::presentBarriers(dev::StageSlot& stageSlot) {
         releases.add(
             vkImage.get(),
             vkImage.aspectMask(),
-            dev::release_half(PRESENT_STATE, PRESENT_STATE, family, presentFamily, 0)
+            releaseHalf(PRESENT_STATE, PRESENT_STATE, family, presentFamily, 0)
         );
     }
 }
@@ -533,7 +511,7 @@ cth::co::executor_task<void> StageGraph::present(dev::StageSlot& stageSlot, uint
             acquire.add(
                 vkImage.get(),
                 vkImage.aspectMask(),
-                dev::acquire_half(PRESENT_STATE, PRESENT_STATE, family, presentFamily, 0)
+                acquireHalf(PRESENT_STATE, PRESENT_STATE, family, presentFamily, 0)
             );
             std::array const waits{submitted};
             std::array const signals{cvk::SemaphoreSubmitInfo{image.presentSemaphore()}};
@@ -584,4 +562,46 @@ void StageGraph::eraseStates(VkBuffer vkBuffer) {
     _states.erase(vkBuffer);
     _bufferQueues.erase(vkBuffer);
 }
+
+cvk::ImageBarrierInfo StageGraph::fromUndefined(ImageState const& first, uint32_t mipLevel) {
+    ImageState const undefined{
+        .layout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .scope = {.stages = first.scope.stages},
+    };
+    return undefined.barrierTo(first, false, mipLevel);
+}
+
+cvk::ImageBarrierInfo StageGraph::releaseHalf(
+    ImageState const& last,
+    ImageState const& first,
+    cvk::queue_family_index_t lastFamily,
+    cvk::queue_family_index_t family,
+    uint32_t mipLevel
+) {
+    ImageState const released{.layout = first.layout, .scope = {}};
+    return transfer(last.barrierTo(released, false, mipLevel), lastFamily, family);
+}
+
+cvk::ImageBarrierInfo StageGraph::acquireHalf(
+    ImageState const& last,
+    ImageState const& first,
+    cvk::queue_family_index_t lastFamily,
+    cvk::queue_family_index_t family,
+    uint32_t mipLevel
+) {
+    ImageState const released{.layout = last.layout, .scope = ACQUIRE_SRC};
+    return transfer(released.barrierTo(first, false, mipLevel), lastFamily, family);
+}
+
+cvk::BufferBarrierInfo StageGraph::releaseHalf(
+    BufferState const& last,
+    cvk::queue_family_index_t lastFamily,
+    cvk::queue_family_index_t family
+) { return transfer(last.barrierTo(BufferState{.scope = {}}), lastFamily, family); }
+
+cvk::BufferBarrierInfo StageGraph::acquireHalf(
+    BufferState const& first,
+    cvk::queue_family_index_t lastFamily,
+    cvk::queue_family_index_t family
+) { return transfer(BufferState{.scope = ACQUIRE_SRC}.barrierTo(first), lastFamily, family); }
 }

@@ -541,7 +541,7 @@ JVK_TEST(Queue, skip_submit_marks_through_the_submit) {
     cth::co::catching_scope submissions{};
 
     context.core.executor().sync_wait(
-        dev::skip_submit(queue, {.signals = {{.semaphore = semaphore, .value = 1}}}, submissions)
+        queue.skipSubmit({.signals = {{.semaphore = semaphore, .value = 1}}}, submissions)
     );
 
     EXPECT_FALSE(submissions.failed());

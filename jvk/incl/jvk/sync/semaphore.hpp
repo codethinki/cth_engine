@@ -213,6 +213,8 @@ public:
     constexpr operator cvk::TimelineSemaphore const&() const { return _semaphore; }
 
 private:
+    void forget();
+
     cth::ref_wrapper<Core const> _core;
     cvk::TimelineSemaphore _semaphore;
 
@@ -226,6 +228,11 @@ public:
     Semaphore& operator=(Semaphore&& other) noexcept = default;
 
     static constexpr void debug_check(Semaphore const&);
+
+    /**
+     * checks `created()`, no `wait()` is pending
+     */
+    static void debug_check_idle(Semaphore const&);
 };
 }
 

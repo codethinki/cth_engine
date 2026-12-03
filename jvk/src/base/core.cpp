@@ -87,14 +87,6 @@ void Core::destroy() {
 
         // a failed wait does not stop the teardown, vulkan destroys do not fail, also after a device loss
         try { queue(qIdx).waitIdle(); }
-        catch(cvk::vk_result_exception const& e) {
-            JVK_STABLE_ERR(
-                true,
-                "failed to wait for queue {} in destroy(), got {}",
-                qIdx,
-                e.vkResult()
-            ) {}
-        }
         catch(std::exception const& e) {
             JVK_STABLE_ERR(
                 true,

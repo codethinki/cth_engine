@@ -244,6 +244,53 @@ private:
 
     static void endPrimary(PrimaryCmdBuffer&);
 
+    /** `src` waits for the stages of the first use, no access: like `cvk::layout_transition()` */
+    [[nodiscard]] static cvk::ImageBarrierInfo fromUndefined(
+        ImageState const& first,
+        uint32_t mipLevel
+    );
+
+    /**
+     * @param barrier `ImageBarrierInfo` or `BufferBarrierInfo`
+     * @return the barrier with the families of the transfer
+     */
+    template<class Barrier>
+    [[nodiscard]] static constexpr Barrier transfer(
+        Barrier barrier,
+        cvk::queue_family_index_t lastFamily,
+        cvk::queue_family_index_t family
+    ) {
+        barrier.srcQueueFamilyIndex = lastFamily;
+        barrier.dstQueueFamilyIndex = family;
+        return barrier;
+    }
+
+    // both halves of a queue family transfer have the same families and layouts
+    [[nodiscard]] static cvk::ImageBarrierInfo releaseHalf(
+        ImageState const& last,
+        ImageState const& first,
+        cvk::queue_family_index_t lastFamily,
+        cvk::queue_family_index_t family,
+        uint32_t mipLevel
+    );
+    [[nodiscard]] static cvk::ImageBarrierInfo acquireHalf(
+        ImageState const& last,
+        ImageState const& first,
+        cvk::queue_family_index_t lastFamily,
+        cvk::queue_family_index_t family,
+        uint32_t mipLevel
+    );
+    [[nodiscard]] static cvk::BufferBarrierInfo releaseHalf(
+        BufferState const& last,
+        cvk::queue_family_index_t lastFamily,
+        cvk::queue_family_index_t family
+    );
+    [[nodiscard]] static cvk::BufferBarrierInfo acquireHalf(
+        BufferState const& first,
+        cvk::queue_family_index_t lastFamily,
+        cvk::queue_family_index_t family
+    );
+
     cth::ref_wrapper<Core> _core;
     Config _config;
 

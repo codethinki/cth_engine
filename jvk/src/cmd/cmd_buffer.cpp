@@ -16,154 +16,10 @@
 
 namespace jvk::dev {
 namespace {
-    template<class Handle>
-    [[nodiscard]] constexpr ImageAccess shader_access(
-        Handle const& handle,
-        VkPipelineStageFlags2 stages,
-        VkAccessFlags2 access
-    ) {
-        return ImageAccess{
-            .layout = Handle::LAYOUT,
-            .stages = stages,
-            .access = access,
-            .firstMipLevel = handle.range().baseMipLevel,
-            .mipLevels = handle.range().levelCount,
-        };
-    }
-
-    [[nodiscard]] constexpr bool discards(VkAttachmentLoadOp loadOp) {
-        return loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR || loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    }
-
-    [[nodiscard]] constexpr bool depth_read_only(VkImageLayout layout) {
-        return layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
-            || layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-            || layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
-            || layout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
-    }
-
-    [[nodiscard]] constexpr bool stencil_read_only(VkImageLayout layout) {
-        return layout == VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL
-            || layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-            || layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL
-            || layout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
-    }
-
-    [[nodiscard]] ImageAccess view_access(
-        cvk::ImageView const& view,
-        VkImageLayout layout,
-        VkPipelineStageFlags2 stages,
-        VkAccessFlags2 access,
-        bool discard
-    ) {
-        return ImageAccess{
-            .layout = layout,
-            .stages = stages,
-            .access = access,
-            .firstMipLevel = view.range().baseMipLevel,
-            .mipLevels = 1,
-            .discard = discard,
-        };
-    }
-
-    [[nodiscard]] ImageAccess depth_stencil_access(
-        cvk::RenderingAttachment const& attachment,
-        bool writes
-    ) {
-        constexpr VkPipelineStageFlags2 tests = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
-            | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-        auto const access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
-            | (writes ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_NONE);
-        return view_access(
-            attachment.view,
-            attachment.layout,
-            tests,
-            access,
-            discards(attachment.loadOp)
-        );
-    }
-
-    [[nodiscard]] bool same_mip_level(cvk::ImageView const& view, cvk::ImageView const& other) {
-        return &view.image() == &other.image()
-            && view.range().baseMipLevel == other.range().baseMipLevel;
-    }
-
-
-    // a callable, no vector: no allocation per rendering
-    template<class Visit>
-    void visit_attachment_accesses(cvk::RenderingInfo const& info, Visit visit) {
-        for(auto const& attachment : info.colorAttachments) {
-            auto const access = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-                | (attachment.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD
-                    ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
-                    : VK_ACCESS_2_NONE);
-            visit(
-                attachment.view->image(),
-                view_access(
-                    attachment.view,
-                    attachment.layout,
-                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    access,
-                    discards(attachment.loadOp)
-                )
-            );
-        }
-
-        auto const& depth = info.depthAttachment;
-        auto const& stencil = info.stencilAttachment;
-        bool const shared = depth.has_value() && stencil.has_value()
-            && same_mip_level(depth->view, stencil->view);
-        if(shared) {
-            CTH_CRITICAL(
-                depth->layout != stencil->layout,
-                "the depth and the stencil attachment of one image must have the same layout, got {} and {}",
-                depth->layout,
-                stencil->layout
-            ) {}
-
-            auto access = depth_stencil_access(*depth, !depth_read_only(depth->layout));
-            access.access |= depth_stencil_access(
-                *stencil,
-                !stencil_read_only(stencil->layout)
-            ).access;
-            access.discard = discards(depth->loadOp) && discards(stencil->loadOp);
-            visit(depth->view->image(), access);
-        } else {
-            if(depth.has_value())
-                visit(
-                    depth->view->image(),
-                    depth_stencil_access(*depth, !depth_read_only(depth->layout))
-                );
-            if(stencil.has_value())
-                visit(
-                    stencil->view->image(),
-                    depth_stencil_access(*stencil, !stencil_read_only(stencil->layout))
-                );
-        }
-
-        auto const resolve = [&](cvk::RenderingAttachment const& attachment) {
-            if(attachment.resolveViewPtr == nullptr)
-                return;
-            cvk::ImageView const& resolveView = *attachment.resolveViewPtr;
-            visit(
-                resolveView.image(),
-                view_access(
-                    resolveView,
-                    attachment.resolveLayout,
-                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                    false
-                )
-            );
-        };
-        for(auto const& attachment : info.colorAttachments)
-            resolve(attachment);
-        if(depth.has_value())
-            resolve(*depth);
-        if(stencil.has_value() && !(shared && stencil->resolveViewPtr == depth->resolveViewPtr))
-            resolve(*stencil);
-
-    }
+    constexpr BufferAccess INDIRECT_READ{
+        .stages = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+        .access = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+    };
 }
 
 template<class Cvk>
@@ -243,21 +99,20 @@ void BasicCmdBuffer<Cvk>::use(cvk::BaseBuffer const& buffer, BufferAccess const&
 
 template<class Cvk>
 void BasicCmdBuffer<Cvk>::use(SampledImage const& handle, VkPipelineStageFlags2 stages) {
-    use(handle.image(), shader_access(handle, stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT));
+    use(handle.image(), handle.shaderAccess(stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT));
 }
 
 template<class Cvk>
 void BasicCmdBuffer<
     Cvk>::use(StorageImage const& handle, VkPipelineStageFlags2 stages, VkAccessFlags2 access) {
-    use(handle.image(), shader_access(handle, stages, access));
+    use(handle.image(), handle.shaderAccess(stages, access));
 }
 
 template<class Cvk>
 void BasicCmdBuffer<Cvk>::use(InputAttachment const& handle) {
     use(
         handle.image(),
-        shader_access(
-            handle,
+        handle.shaderAccess(
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT
         )
@@ -271,13 +126,13 @@ void BasicCmdBuffer<Cvk>::assume(
     uint32_t firstMipLevel,
     uint32_t mipLevels
 ) {
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    Cvk::debug_check_recording(_cmdBuffer);
     _states.assume(image, state, firstMipLevel, mipLevels);
 }
 
 template<class Cvk>
 void BasicCmdBuffer<Cvk>::assume(cvk::BaseBuffer const& buffer, BufferState const& state) {
-    CTH_CRITICAL(!recording(), "command buffer must be recording") {}
+    Cvk::debug_check_recording(_cmdBuffer);
     _states.assume(buffer, state);
 }
 
@@ -286,7 +141,7 @@ scoped_rendering<BasicCmdBuffer<Cvk>> BasicCmdBuffer<Cvk>::beginRendering(
     cvk::RenderingInfo const& info
 ) {
     cvk::Barrier barrier{};
-    visit_attachment_accesses(
+    visitAttachments(
         info,
         [&](cvk::Image const& image, ImageAccess const& access) {
             _states.access(image, access, barrier);
@@ -300,9 +155,9 @@ scoped_rendering<BasicCmdBuffer<Cvk>> BasicCmdBuffer<Cvk>::beginRendering(
 
 template<class Cvk>
 void BasicCmdBuffer<Cvk>::endRendering() {
-    CTH_CRITICAL(rendering() == nullptr, "command buffer must be inside its own rendering") {}
+    Cvk::debug_check_inside_rendering(_cmdBuffer);
 
-    visit_attachment_accesses(
+    visitAttachments(
         *rendering(),
         [this](cvk::Image const& image, ImageAccess const& access) {
             _states.extend(
@@ -347,7 +202,7 @@ void BasicCmdBuffer<Cvk>::drawIndirect(
     uint32_t drawCount,
     uint32_t stride
 ) {
-    use(buffer, {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT});
+    use(buffer, INDIRECT_READ);
     _cmdBuffer.drawIndirect(buffer, offset, drawCount, stride);
 }
 
@@ -358,13 +213,13 @@ void BasicCmdBuffer<Cvk>::drawIndexedIndirect(
     uint32_t drawCount,
     uint32_t stride
 ) {
-    use(buffer, {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT});
+    use(buffer, INDIRECT_READ);
     _cmdBuffer.drawIndexedIndirect(buffer, offset, drawCount, stride);
 }
 
 template<class Cvk>
 void BasicCmdBuffer<Cvk>::dispatchIndirect(cvk::BaseBuffer const& buffer, size_t offset) {
-    use(buffer, {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT});
+    use(buffer, INDIRECT_READ);
     _cmdBuffer.dispatchIndirect(buffer, offset);
 }
 
@@ -396,6 +251,113 @@ void BasicCmdBuffer<Cvk>::record(cvk::Barrier& barrier) const {
 
 template<class Cvk>
 void BasicCmdBuffer<Cvk>::forget() { _states.clear(); }
+
+template<class Cvk>
+template<class Visit>
+void BasicCmdBuffer<Cvk>::visitAttachments(cvk::RenderingInfo const& info, Visit visit) {
+    for(auto const& attachment : info.colorAttachments) {
+        auto const access = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+            | (attachment.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD
+                ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+                : VK_ACCESS_2_NONE);
+        visit(
+            attachment.view->image(),
+            viewAccess(
+                attachment.view,
+                attachment.layout,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                access,
+                attachment.discards()
+            )
+        );
+    }
+
+    auto const& depth = info.depthAttachment;
+    auto const& stencil = info.stencilAttachment;
+    auto const depthAccess = [&depth] {
+        return depthStencilAccess(*depth, !cvk::depth_read_only(depth->layout));
+    };
+    auto const stencilAccess = [&stencil] {
+        return depthStencilAccess(*stencil, !cvk::stencil_read_only(stencil->layout));
+    };
+
+    bool const shared = depth.has_value() && stencil.has_value()
+        && depth->view->sameMipLevel(stencil->view);
+    if(shared) {
+        CTH_CRITICAL(
+            depth->layout != stencil->layout,
+            "the depth and the stencil attachment of one image must have the same layout, "
+            "got {} and {}",
+            depth->layout,
+            stencil->layout
+        ) {}
+
+        auto access = depthAccess();
+        access.access |= stencilAccess().access;
+        access.discard = depth->discards() && stencil->discards();
+        visit(depth->view->image(), access);
+    } else {
+        if(depth.has_value())
+            visit(depth->view->image(), depthAccess());
+        if(stencil.has_value())
+            visit(stencil->view->image(), stencilAccess());
+    }
+
+    auto const resolve = [&](cvk::RenderingAttachment const& attachment) {
+        if(attachment.resolveViewPtr == nullptr)
+            return;
+        cvk::ImageView const& resolveView = *attachment.resolveViewPtr;
+        visit(
+            resolveView.image(),
+            viewAccess(
+                resolveView,
+                attachment.resolveLayout,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                false
+            )
+        );
+    };
+    for(auto const& attachment : info.colorAttachments)
+        resolve(attachment);
+    if(depth.has_value())
+        resolve(*depth);
+    if(stencil.has_value() && !(shared && stencil->resolveViewPtr == depth->resolveViewPtr))
+        resolve(*stencil);
+}
+
+template<class Cvk>
+ImageAccess BasicCmdBuffer<Cvk>::viewAccess(
+    cvk::ImageView const& view,
+    VkImageLayout layout,
+    VkPipelineStageFlags2 stages,
+    VkAccessFlags2 access,
+    bool discard
+) {
+    return ImageAccess{
+        .layout = layout,
+        .stages = stages,
+        .access = access,
+        .firstMipLevel = view.config().baseMipLevel,
+        .mipLevels = 1,
+        .discard = discard,
+    };
+}
+
+template<class Cvk>
+ImageAccess BasicCmdBuffer<Cvk>::depthStencilAccess(
+    cvk::RenderingAttachment const& attachment,
+    bool writes
+) {
+    return viewAccess(
+        attachment.view,
+        attachment.layout,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+        | (writes ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_NONE),
+        attachment.discards()
+    );
+}
 
 template class BasicCmdBuffer<cvk::PrimaryCmdBuffer>;
 template class BasicCmdBuffer<cvk::SecondaryCmdBuffer>;

@@ -478,6 +478,26 @@ private:
 
     void forget();
 
+    // a callable, no vector: no allocation per rendering
+    /**
+     * calls `visit` with the image and the `ImageAccess` of every attachment and resolve
+     */
+    template<class Visit>
+    static void visitAttachments(cvk::RenderingInfo const&, Visit visit);
+
+    [[nodiscard]] static ImageAccess viewAccess(
+        cvk::ImageView const&,
+        VkImageLayout,
+        VkPipelineStageFlags2 stages,
+        VkAccessFlags2 access,
+        bool discard
+    );
+
+    [[nodiscard]] static ImageAccess depthStencilAccess(
+        cvk::RenderingAttachment const&,
+        bool writes
+    );
+
     template<class Resource, class Access, class... Rest>
     void addAccesses(
         cvk::Barrier& barrier,

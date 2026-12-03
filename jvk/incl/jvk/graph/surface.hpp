@@ -194,7 +194,7 @@ public:
 
 namespace jvk {
 constexpr void SurfaceConfig::debug_check(SurfaceConfig const& config) {
-    CTH_CRITICAL(config.framesInFlight == 0, "framesInFlight must be > 0") {}
+    Presenter::debug_check_frames_in_flight(config.framesInFlight);
     CTH_CRITICAL(
         config.swapchain.queueFamilies.size() >= 2,
         "the swapchain images must stay exclusive, got {} queue families",

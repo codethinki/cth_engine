@@ -126,6 +126,11 @@ private:
     template<class Grave>
     void push(Grave grave);
 
+    /**
+     * @return how many of the `size` handles after the `cleared` ones lie before the position
+     */
+    [[nodiscard]] static size_t countBefore(size_t position, size_t cleared, size_t size);
+
     cvk::DeviceTable _table;
     VmaAllocator _vmaAllocator;
 

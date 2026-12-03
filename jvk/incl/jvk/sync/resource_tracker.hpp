@@ -25,6 +25,34 @@ struct ImageState {
     VkImageLayout layout;
 
     cvk::BarrierScope scope; ///< stages and access of the access
+
+    /**
+     * @return a write or another layout: the next access needs a barrier after this one
+     */
+    [[nodiscard]] constexpr bool needsBarrier(ImageState const& next) const {
+        return layout != next.layout || scope.writes() || next.scope.writes();
+    }
+
+    /**
+     * @param next state after the barrier
+     * @param discard `true` -> the mip level loses its contents
+     * @param mipLevel of the barrier
+     * @return barrier from this state to the next one, for one mip level
+     */
+    [[nodiscard]] constexpr cvk::ImageBarrierInfo barrierTo(
+        ImageState const& next,
+        bool discard,
+        uint32_t mipLevel
+    ) const {
+        return cvk::ImageBarrierInfo{
+            .src = scope.srcScope(),
+            .dst = next.scope,
+            .newLayout = next.layout,
+            .oldLayout = discard ? VK_IMAGE_LAYOUT_UNDEFINED : layout,
+            .firstMipLevel = mipLevel,
+            .mipLevels = 1,
+        };
+    }
 };
 
 /**
@@ -54,6 +82,20 @@ struct ImageAccess {
  */
 struct BufferState {
     cvk::BarrierScope scope; ///< stages and access of the access
+
+    /**
+     * @return a write: the next access needs a barrier after this one
+     */
+    [[nodiscard]] constexpr bool needsBarrier(BufferState const& next) const {
+        return scope.writes() || next.scope.writes();
+    }
+
+    /**
+     * @return barrier from this state to the next one, for the whole buffer
+     */
+    [[nodiscard]] constexpr cvk::BufferBarrierInfo barrierTo(BufferState const& next) const {
+        return cvk::BufferBarrierInfo{.src = scope.srcScope(), .dst = next.scope};
+    }
 };
 
 /**
@@ -229,12 +271,12 @@ public:
     [[nodiscard]] auto images() const {
         return _images | std::views::transform(
             [](auto const& entry) {
-                auto const& [key, states] = entry;
+                auto const& [key, image] = entry;
                 return ImageMip{
                     .vkImage = key.first,
                     .mipLevel = key.second,
-                    .aspectMask = states.aspectMask,
-                    .sharingMode = states.sharingMode,
+                    .aspectMask = image.aspectMask,
+                    .sharingMode = image.sharingMode,
                 };
             }
         );
@@ -252,29 +294,67 @@ public:
 private:
     using image_key_t = std::pair<VkImage, uint32_t>;
 
-    struct image_states {
+    /**
+     * the states of one resource in the recording
+     */
+    template<class State>
+    struct recorded_states {
+        /** `std::nullopt` -> `assume()` before the first access */
+        std::optional<State> firstOpt;
+        State last;
+
+        bool barrier = false; ///< a barrier or `assume()` after the first use: `firstOpt` is final
+
+        /** the state after a barrier or an `assume()` */
+        constexpr void set(State const& state) {
+            last = state;
+            barrier = true;
+        }
+
+        /** one more access without a barrier */
+        constexpr void extend(cvk::BarrierScope const& scope) {
+            last.scope.merge(scope);
+            if(!barrier && firstOpt.has_value())
+                firstOpt->scope.merge(scope);
+        }
+
+        /**
+         * the states of a later recording
+         * @param needsBarrier a barrier to the first state of next comes before it
+         */
+        constexpr void append(recorded_states const& next, bool needsBarrier) {
+            // read after read in the same layout
+            if(next.firstOpt.has_value() && !needsBarrier)
+                extend(next.firstOpt->scope);
+            if(next.barrier || needsBarrier)
+                set(next.last);
+        }
+    };
+
+    struct recorded_image {
         VkImageAspectFlags aspectMask;
         VkSharingMode sharingMode;
-
-        /** `std::nullopt` -> `assume()` before the first access */
-        std::optional<ImageState> firstOpt;
-        ImageState last;
-        bool discard = false;
-
-        bool barrier = false; ///< a barrier or `assume()` after the first use: `firstOpt` is final
+        bool discard = false; ///< of the first use
+        recorded_states<ImageState> states;
     };
 
-    struct buffer_states {
+    struct recorded_buffer {
         VkSharingMode sharingMode;
-
-        /** `std::nullopt` -> `assume()` before the first access */
-        std::optional<BufferState> firstOpt;
-        BufferState last;
-
-        bool barrier = false; ///< a barrier or `assume()` after the first use: `firstOpt` is final
+        recorded_states<BufferState> states;
     };
 
-    cth::dt::flat_hash_map<image_key_t, image_states> _images{};
-    cth::dt::flat_hash_map<VkBuffer, buffer_states> _buffers{};
+    void append(image_key_t const&, recorded_image const& next, cvk::Barrier& barrier);
+    void append(VkBuffer, recorded_buffer const& next, cvk::Barrier& barrier);
+
+    /** extends the last image barrier of `barrier` if the new one only continues its mip levels */
+    static void addImageBarrier(
+        cvk::Barrier& barrier,
+        VkImage,
+        VkImageAspectFlags aspectMask,
+        cvk::ImageBarrierInfo const&
+    );
+
+    cth::dt::flat_hash_map<image_key_t, recorded_image> _images{};
+    cth::dt::flat_hash_map<VkBuffer, recorded_buffer> _buffers{};
 };
 }

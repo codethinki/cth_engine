@@ -232,6 +232,9 @@ struct StageSlot {
      */
     Stasis stasis;
 
+private:
+    [[nodiscard]] static cvk::HeapInheritance boundHeaps(Core const&, Queue const&);
+
 public:
     StageSlot(StageSlot const& other) = delete;
     StageSlot(StageSlot&& other) = delete;
@@ -413,7 +416,7 @@ public:
         object.release().decompose();
     }
     void retain(T&& object) {
-        CTH_CRITICAL(_status != Status::UNSUBMITTED, "the stage must be unsubmitted") {}
+        debug_check_unsubmitted(*this);
 
         std::scoped_lock const lock{_stageSlot->stasisMutex};
         if constexpr(std::derived_from<T, cvk::Image>)
@@ -482,10 +485,16 @@ public:
     Stage(Stage&& other) noexcept = default;
     Stage& operator=(Stage const& other) = delete;
     Stage& operator=(Stage&& other) noexcept = default;
+
+    static constexpr void debug_check_unsubmitted(Stage const&);
 };
 }
 
 namespace jvk {
+constexpr void Stage::debug_check_unsubmitted(Stage const& stage) {
+    CTH_CRITICAL(stage.status() != Status::UNSUBMITTED, "the stage must be unsubmitted") {}
+}
+
 /**
  * begun primary of a stage for the scope, submits at its end
  * @details

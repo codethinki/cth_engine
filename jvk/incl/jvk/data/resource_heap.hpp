@@ -2,6 +2,8 @@
 #include "free_list.hpp"
 #include "heap_idx.hpp"
 
+#include "jvk/sync/resource_tracker.hpp"
+
 #include "cvk/data/descriptor/descriptor.hpp"
 #include "cvk/data/descriptor/image_descriptor.hpp"
 #include "cvk/data/descriptor/resource_heap.hpp"
@@ -277,6 +279,22 @@ public:
      * @return the subresource range of the view in the image
      */
     [[nodiscard]] constexpr VkImageSubresourceRange const& range() const { return _range; }
+
+    /**
+     * @return the access of the shader stages to the range, in `LAYOUT`
+     */
+    [[nodiscard]] constexpr ImageAccess shaderAccess(
+        VkPipelineStageFlags2 stages,
+        VkAccessFlags2 access
+    ) const {
+        return ImageAccess{
+            .layout = LAYOUT,
+            .stages = stages,
+            .access = access,
+            .firstMipLevel = _range.baseMipLevel,
+            .mipLevels = _range.levelCount,
+        };
+    }
 
 private:
     unique_cell<Descriptor> _cell;

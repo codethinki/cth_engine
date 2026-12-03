@@ -4,6 +4,7 @@
 #include <volk.h>
 
 #include <cth/coro/context.hpp>
+#include <cth/io/log.hpp>
 #include <cth/ptr/ref_wrapper.hpp>
 
 #include <coroutine>
@@ -104,6 +105,8 @@ private:
 
     void run(std::stop_token);
 
+    void forget();
+
     /** the caller holds `_mutexPtr` */
     void wake() const;
 
@@ -130,10 +133,16 @@ public:
     TimelineReactor(TimelineReactor&& other) noexcept = default;
     TimelineReactor& operator=(TimelineReactor const& other) = delete;
     TimelineReactor& operator=(TimelineReactor&& other) noexcept = default;
+
+    static constexpr void debug_check(TimelineReactor const&);
 };
 }
 
 namespace jvk {
+constexpr void TimelineReactor::debug_check(TimelineReactor const& reactor) {
+    CTH_CRITICAL(!reactor.created(), "reactor must be created") {}
+}
+
 /**
  * suspended wait for a value of a timeline semaphore
  * @details

@@ -69,15 +69,15 @@ std::vector<VkDescriptorSetAndBindingMappingEXT> SamplerHeap::mappings() const {
 
 void SamplerHeap::ref(uint32_t idx) const {
     std::scoped_lock const lock{*_mutexPtr};
-    CTH_CRITICAL(_slots[idx].refs == 0, "the cell {} must be in use", idx) {}
+    debug_check_in_use(*this, idx);
     ++_slots[idx].refs;
 }
 
 void SamplerHeap::unref(uint32_t idx) const {
     std::scoped_lock const lock{*_mutexPtr};
-    auto& [refs, config] = _slots[idx];
-    CTH_CRITICAL(refs == 0, "the cell {} must be in use", idx) {}
+    debug_check_in_use(*this, idx);
 
+    auto& [refs, config] = _slots[idx];
     if(--refs != 0)
         return;
     _indices.erase(config);

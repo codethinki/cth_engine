@@ -30,11 +30,8 @@ cth::co::executor_task<std::optional<SwapchainImage>> Frame::acquire(
     Stage& presentStage,
     VkPipelineStageFlags2 stages
 ) {
-    CTH_CRITICAL(
-        acquireStage.status() != Stage::Status::UNSUBMITTED
-        || presentStage.status() != Stage::Status::UNSUBMITTED,
-        "the acquire stage and the present stage must be unsubmitted"
-    ) {}
+    Stage::debug_check_unsubmitted(acquireStage);
+    Stage::debug_check_unsubmitted(presentStage);
     CTH_CRITICAL(
         &acquireStage.graph() != &*_frameSlot->graph
         || &presentStage.graph() != &*_frameSlot->graph
@@ -55,9 +52,8 @@ cth::co::executor_task<std::optional<SwapchainImage>> Frame::acquire(
     };
 
     // the first barrier of the image chains with the wait
-    if(auto const* const semaphorePtr =
-        std::get_if<cth::ref_wrapper<cvk::Semaphore const>>(&image.wait()))
-        acquireStage.await(**semaphorePtr, stages);
+    if(auto const* const semaphorePtr = image.acquireSemaphore())
+        acquireStage.await(*semaphorePtr, stages);
     else {
         auto ready = std::get<SemaphoreSubmitInfo>(image.wait());
         ready.stages = stages;

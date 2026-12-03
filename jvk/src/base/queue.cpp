@@ -17,13 +17,6 @@
 namespace jvk {
 using std::span;
 
-namespace {
-    void mark(std::span<SemaphoreSubmitInfo const> signals) {
-        for(auto const& signal : signals)
-            signal.semaphore->markSubmitted(signal.value);
-    }
-}
-
 Queue::Queue(Core const& core, cvk::Queue const& queue, cth::co::scheduler const& queueScheduler) :
     _core{core},
     _queue{queue},
@@ -45,6 +38,24 @@ cth::co::executor_task<void> Queue::submit(SubmitInfo const& info) {
 
     submitInStrand(info);
     mark(info.signals);
+}
+
+cth::co::executor_task<void> Queue::skipSubmit(
+    SubmitInfo const& info,
+    cth::co::catching_scope& submissions
+) {
+    // every failure but a device loss terminates: nobody marks the signals, the waiters would hang
+    try { co_await submit(info); }
+    catch(cvk::vk_result_exception const& e) {
+        if(e.vkResult() != VK_ERROR_DEVICE_LOST) {
+            JVK_STABLE_ERR(true, "the skip submit failed, got {}", e.vkResult()) {}
+            std::terminate();
+        }
+        submissions.store(std::current_exception());
+        // the failed submit marked nothing: the waiters of the marks go on
+        mark(info.signals);
+    }
+    catch(...) { std::terminate(); }
 }
 
 cth::co::executor_task<VkResult> Queue::present(cvk::Swapchain& swapchain, uint32_t imageIdx) {
@@ -86,21 +97,23 @@ cth::co::executor_task<SemaphoreSubmitInfo> Queue::transfer(
 
 void Queue::submitInStrand(SubmitInfo const& info) {
     _cmdBufferInfos.clear();
-    for(PrimaryCmdBuffer const& cmdBuffer : info.cmdBuffers)
-        _cmdBufferInfos.push_back(cvk::cmd_buffer_submit_info(cmdBuffer));
+    for(PrimaryCmdBuffer const& cmdBuffer : info.cmdBuffers) {
+        cvk::PrimaryCmdBuffer const& vk = cmdBuffer;
+        _cmdBufferInfos.push_back(vk.submitInfo());
+    }
 
     // the waits first: the order of the value resolution in cvk::Queue::submit()
     _waitInfos.clear();
-    for(auto const& wait : info.waits)
-        _waitInfos.push_back(cvk::wait_submit_info(wait));
+    for(cvk::SemaphoreSubmitInfo const wait : info.waits)
+        _waitInfos.push_back(wait.waitInfo());
     for(auto const& wait : info.binaryWaits)
-        _waitInfos.push_back(cvk::wait_submit_info(wait));
+        _waitInfos.push_back(wait.waitInfo());
 
     _signalInfos.clear();
-    for(auto const& signal : info.signals)
-        _signalInfos.push_back(cvk::signal_submit_info(signal));
+    for(cvk::SemaphoreSubmitInfo const signal : info.signals)
+        _signalInfos.push_back(signal.signalInfo());
     for(auto const& signal : info.binarySignals)
-        _signalInfos.push_back(cvk::signal_submit_info(signal));
+        _signalInfos.push_back(signal.signalInfo());
 
     _queue->rawSubmit(
         VkSubmitInfo2{
@@ -117,6 +130,11 @@ void Queue::submitInStrand(SubmitInfo const& info) {
     );
 }
 
+void Queue::mark(span<SemaphoreSubmitInfo const> signals) {
+    for(auto const& signal : signals)
+        signal.semaphore->markSubmitted(signal.value);
+}
+
 auto Queue::freeTransferCmd() -> TransferCmd& {
     auto const reached = _transferred.gpuValue();
 
@@ -130,27 +148,5 @@ auto Queue::freeTransferCmd() -> TransferCmd& {
     return _transferCmds.emplace_back(
         TransferCmd{PrimaryCmdBuffer{*_core, _queue->familyIndex(), cvk::create}}
     );
-}
-
-namespace dev {
-    cth::co::executor_task<void> skip_submit(
-        Queue& queue,
-        SubmitInfo const& info,
-        cth::co::catching_scope& submissions
-    ) {
-        // every failure but a device loss terminates: nobody marks the signals, the waiters would
-        // hang
-        try { co_await queue.submit(info); }
-        catch(cvk::vk_result_exception const& e) {
-            if(e.vkResult() != VK_ERROR_DEVICE_LOST) {
-                JVK_STABLE_ERR(true, "the skip submit failed, got {}", e.vkResult()) {}
-                std::terminate();
-            }
-            submissions.store(std::current_exception());
-            // the failed submit marked nothing: the waiters of the marks go on
-            mark(info.signals);
-        }
-        catch(...) { std::terminate(); }
-    }
 }
 }

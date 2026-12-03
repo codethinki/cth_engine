@@ -92,12 +92,24 @@ public:
 
     /**
      * submits the batch in the strand, then marks the jvk signals
-     * @details a failed submit marks nothing: the caller skips it, see `dev::skip_submit()`
+     * @details a failed submit marks nothing: the caller skips it, see `skipSubmit()`
      * @pre the info lives until the end of the task, nothing changes it
      * @pre the preconditions of `cvk::Queue::submit()`
      * @throws cvk::vk_result_exception result of `vkQueueSubmit2()`
      */
     [[nodiscard]] cth::co::executor_task<void> submit(SubmitInfo const&);
+
+    /**
+     * submits a skip: waits and signals without work, their waiters go on in any case
+     * @details a device loss -> marks the signals, stores the error in `submissions`
+     * @details another failure -> `std::terminate()`: nobody marks the signals, the waiters would
+     *  hang
+     * @pre the preconditions of `submit()`
+     */
+    [[nodiscard]] cth::co::executor_task<void> skipSubmit(
+        SubmitInfo const&,
+        cth::co::catching_scope& submissions
+    );
 
     /**
      * presents the image in one job of the strand
@@ -174,6 +186,8 @@ public:
 private:
     void submitInStrand(SubmitInfo const&);
 
+    static void mark(std::span<SemaphoreSubmitInfo const> signals);
+
     struct TransferCmd {
         PrimaryCmdBuffer cmd;
 
@@ -207,13 +221,4 @@ public:
     Queue& operator=(Queue const& other) = delete;
     Queue& operator=(Queue&& other) noexcept = default;
 };
-}
-
-namespace jvk::dev {
-/** terminates on a failure other than a device loss: the waiters of the signals would hang */
-[[nodiscard]] cth::co::executor_task<void> skip_submit(
-    Queue& queue,
-    SubmitInfo const& info,
-    cth::co::catching_scope& submissions
-);
 }

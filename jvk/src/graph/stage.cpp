@@ -17,24 +17,6 @@
 
 
 namespace jvk::dev {
-namespace {
-    [[nodiscard]] cvk::HeapInheritance stage_heaps(Core const& core, Queue const& queue) {
-        cvk::Core const& vk = core;
-        auto const* familyPtr = vk.physicalDevice().queueFamily(queue.vk().familyIndex());
-        bool const binds = familyPtr != nullptr
-            && (familyPtr->vkProperties.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
-            != 0;
-        if(!binds)
-            return {};
-
-        auto const& heaps = core.config().heaps;
-        return cvk::HeapInheritance{
-            .resourceHeapPtr = heaps.createsResourceHeap() ? &core.resourceHeap().vk() : nullptr,
-            .samplerHeapPtr = heaps.createsSamplerHeap() ? &core.samplerHeap().vk() : nullptr,
-        };
-    }
-}
-
 void SlotSubmit::skipInfo(
     SubmitInfo& info,
     std::span<SemaphoreSubmitInfo const> extraWaits,
@@ -68,7 +50,7 @@ StageSlot::StageSlot(
     stageId{stageId},
     slot{slot},
     queue{queue},
-    heaps{stage_heaps(graph.core(), queue)},
+    heaps{boundHeaps(graph.core(), queue)},
     semaphore{graph.core(), cvk::create, graph.firstFrameNumber() - 1},
     slotSubmit{.signal = {.semaphore = semaphore, .value = graph.firstFrameNumber() + slot}},
     submitDone{graph.firstFrameNumber() - 1},
@@ -83,6 +65,22 @@ StageSlot::StageSlot(
     for(size_t i = 0; i < secondaries; ++i)
         this->secondaries.emplace_back(graph.core(), queue.vk().familyIndex(), cvk::create);
 }
+
+cvk::HeapInheritance StageSlot::boundHeaps(Core const& core, Queue const& queue) {
+    cvk::Core const& vk = core;
+    auto const* familyPtr = vk.physicalDevice().queueFamily(queue.vk().familyIndex());
+    bool const binds = familyPtr != nullptr
+        && (familyPtr->vkProperties.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
+        != 0;
+    if(!binds)
+        return {};
+
+    auto const& heaps = core.config().heaps;
+    return cvk::HeapInheritance{
+        .resourceHeapPtr = heaps.createsResourceHeap() ? &core.resourceHeap().vk() : nullptr,
+        .samplerHeapPtr = heaps.createsSamplerHeap() ? &core.samplerHeap().vk() : nullptr,
+    };
+}
 }
 
 
@@ -91,7 +89,7 @@ Stage::Stage(dev::StageSlot& stageSlot, uint64_t frameNumber) : _stageSlot{stage
     _frameNumber{frameNumber} {}
 
 scoped_submit Stage::begin() {
-    CTH_CRITICAL(_status != Status::UNSUBMITTED, "the stage must be unsubmitted") {}
+    debug_check_unsubmitted(*this);
 
     _stageSlot->primary.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
 
@@ -133,17 +131,17 @@ SecondaryCmdBuffer Stage::persistentSecondary() const {
 }
 
 void Stage::await(SemaphoreSubmitInfo const& wait) {
-    CTH_CRITICAL(_status != Status::UNSUBMITTED, "the stage must be unsubmitted") {}
+    debug_check_unsubmitted(*this);
     _stageSlot->extraWaits.push_back(wait);
 }
 
 void Stage::await(cvk::Semaphore const& binary, VkPipelineStageFlags2 stages) {
-    CTH_CRITICAL(_status != Status::UNSUBMITTED, "the stage must be unsubmitted") {}
+    debug_check_unsubmitted(*this);
     _stageSlot->extraBinaryWaits.emplace_back(binary, stages);
 }
 
 void Stage::present(Presenter::AcquiredImage image) {
-    CTH_CRITICAL(_status != Status::UNSUBMITTED, "the stage must be unsubmitted") {}
+    debug_check_unsubmitted(*this);
     _stageSlot->presents.push_back(std::move(image));
 }
 

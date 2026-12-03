@@ -262,8 +262,37 @@ private:
         std::optional<SemaphoreSubmitInfo> const& readyOpt
     );
 
+    /**
+     * @return count of the acquired images that allow a blocking acquire:
+     *  VUID-vkAcquireNextImageKHR-swapchain-01802
+     */
+    [[nodiscard]] static uint32_t blockingAcquireLimit(cvk::Swapchain const&);
+
+    /**
+     * @return the queue operations of the present are enqueued: its fence signals
+     * @details the rejected presents too: "the set of queue operations is still considered to be
+     *  enqueued", see `vkQueuePresentKHR()`
+     */
+    [[nodiscard]] static bool enqueued(VkResult);
+
+    template<class T>
+    [[nodiscard]] static constexpr bool holds(reuse_t const& reuse) {
+        return std::holds_alternative<T>(reuse);
+    }
+
+    /**
+     * @return `nullptr` -> the wait is the ready point of a drop
+     */
+    [[nodiscard]] static constexpr cvk::Semaphore const* acquireSemaphore(wait_t const& wait) {
+        auto const* const semaphorePtr =
+            std::get_if<cth::ref_wrapper<cvk::Semaphore const>>(&wait);
+        return semaphorePtr != nullptr ? &semaphorePtr->get() : nullptr;
+    }
+
     // the helpers below lock nothing, the caller holds _mutex
     [[nodiscard]] AcquiredImage handOut(uint32_t imageIdx, wait_t wait);
+    /** a new acquire of the image with the acquire semaphore */
+    [[nodiscard]] AcquiredImage handOut(uint32_t imageIdx, size_t semaphoreIdx);
     [[nodiscard]] Fallback startFallback(std::optional<size_t> semaphoreIdxOpt);
     void endFallback();
     /** advances `_handedBack` over the hand backs in acquire order */
@@ -324,6 +353,13 @@ public:
     Presenter(Presenter&& other) = delete;
     Presenter& operator=(Presenter const& other) = delete;
     Presenter& operator=(Presenter&& other) = delete;
+
+    static constexpr void debug_check_frames_in_flight(uint32_t framesInFlight);
+
+    /**
+     * checks that the image is of the presenter and not handed back
+     */
+    static void debug_check_image(Presenter const&, AcquiredImage const&);
 };
 }
 
@@ -395,6 +431,13 @@ public:
     [[nodiscard]] wait_t const& wait() const { return _presenter.get_deleter().wait; }
 
     /**
+     * @return the acquire semaphore of `wait()`, `nullptr` -> `wait()` is a ready point
+     */
+    [[nodiscard]] cvk::Semaphore const* acquireSemaphore() const {
+        return Presenter::acquireSemaphore(wait());
+    }
+
+    /**
      * @return the ready point of a drop: the ready semaphore of the image with `acquireNumber()`
      * @details a batch after the uses of the image and after the wait for `wait()` signals it, the
      *  spare of `Presenter::drop()` waits for it
@@ -447,6 +490,17 @@ public:
 }
 
 namespace jvk {
+constexpr void Presenter::debug_check_frames_in_flight(uint32_t framesInFlight) {
+    CTH_CRITICAL(framesInFlight == 0, "framesInFlight must be > 0") {}
+}
+
+inline void Presenter::debug_check_image(Presenter const& presenter, AcquiredImage const& image) {
+    CTH_CRITICAL(
+        image._presenter.get() != &presenter,
+        "the image must be of this presenter"
+    ) {}
+}
+
 inline void Presenter::AcquiredImage::debug_check(AcquiredImage const& image) {
     CTH_CRITICAL(image._presenter == nullptr, "the image must not be handed back") {}
 }

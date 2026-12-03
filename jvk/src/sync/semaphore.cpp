@@ -49,25 +49,34 @@ void Semaphore::create(uint64_t initialValue) {
 }
 
 void Semaphore::destroy() {
-    debug_check(*this);
-    CTH_CRITICAL(core().reactor().pending(get()), "no wait() must be pending") {}
-    // the assignment checks that no submitted() is pending
-    _submitted = cth::co::counter_event{};
+    debug_check_idle(*this);
 
+    forget();
     _semaphore.destroy();
 }
 
 Semaphore::State Semaphore::release() {
-    debug_check(*this);
-    CTH_CRITICAL(core().reactor().pending(get()), "no wait() must be pending") {}
-    // the assignment checks that no submitted() is pending
-    _submitted = cth::co::counter_event{};
+    debug_check_idle(*this);
 
+    forget();
     return _semaphore.release();
 }
 
 void Semaphore::markSubmitted(uint64_t value) const {
     debug_check(*this);
     _submitted.set(value);
+}
+
+void Semaphore::forget() {
+    // the assignment checks that no submitted() is pending
+    _submitted = cth::co::counter_event{};
+}
+
+void Semaphore::debug_check_idle(Semaphore const& semaphore) {
+    debug_check(semaphore);
+    CTH_CRITICAL(
+        semaphore.core().reactor().pending(semaphore.get()),
+        "no wait() must be pending"
+    ) {}
 }
 }
