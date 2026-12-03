@@ -223,6 +223,8 @@ public:
 private:
     void forget();
 
+    static void deinitWithoutWindows();
+
     Config _config;
     cvk::unique_handle<handle_t, dev::window_deleter> _handle{};
     std::vector<window_event> _events{};

@@ -35,11 +35,6 @@ namespace {
     static_assert(same_flag(WindowFlags::FLOATING, RGFW_windowFloating));
     static_assert(same_flag(WindowFlags::FOCUS_ON_SHOW, RGFW_windowFocusOnShow));
     static_assert(same_flag(WindowFlags::MINIMIZE, RGFW_windowMinimize));
-
-    void deinit_without_windows() {
-        if(RGFW_getInfo() != nullptr && cgfw_rgfw_window_count() == 0)
-            RGFW_deinit();
-    }
 }
 
 void dev::window_deleter::operator()(RGFW_window* rgfwWindow) const {
@@ -85,7 +80,7 @@ void Window::create() {
         static_cast<RGFW_windowFlags>(_config.flags)
     );
     CGFW_STABLE_THROW(rgfwWindow == nullptr, "failed to create the window {}", _config.title) {
-        deinit_without_windows();
+        deinitWithoutWindows();
         forget();
     }
 
@@ -180,10 +175,15 @@ native_window Window::nativeWindow() const {
 
 void Window::destroy(RGFW_window& rgfwWindow) {
     RGFW_window_close(&rgfwWindow);
-    deinit_without_windows();
+    deinitWithoutWindows();
 }
 
 void Window::forget() { _events.clear(); }
+
+void Window::deinitWithoutWindows() {
+    if(RGFW_getInfo() != nullptr && cgfw_rgfw_window_count() == 0)
+        RGFW_deinit();
+}
 
 std::vector<std::string> instance_extensions() {
     size_t count = 0;
