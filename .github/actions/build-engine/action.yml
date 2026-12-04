@@ -12,7 +12,8 @@ runs:
   using: "composite"
   steps:
     # --- 1. restore vcpkg cache ---
-    # per preset: the compiler is part of the hash of a package
+    # - per preset: parallel jobs cannot save the same key
+    # - vcpkg comes from the runner image: a new image can change the hashes, then vcpkg builds the packages once
     - name: Restore vcpkg cache
       id: vcpkg
       uses: ./.github/actions/restore-cache
