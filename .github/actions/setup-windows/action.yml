@@ -25,7 +25,7 @@ runs:
       run: |
         # our fork: correct precompiled headers of gcc and clang
         #TEMP back to the upstream release when it has the fix
-        Invoke-WebRequest -Uri "https://github.com/codethinki/buildcache/releases/download/v0.33.2-cth.1/buildcache-windows.zip" -OutFile "buildcache.zip"
+        Invoke-WebRequest -Uri "https://github.com/codethinki/buildcache/releases/download/v0.33.2-cth.2/buildcache-windows.zip" -OutFile "buildcache.zip"
         Expand-Archive buildcache.zip -DestinationPath c:\buildcache
         echo "c:\buildcache\buildcache\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
