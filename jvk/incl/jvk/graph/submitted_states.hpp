@@ -39,15 +39,7 @@ public:
 
     /**
      * appends the states of a recording on the queue
-     * @details the barriers of the first uses of the recording:
-     * - an unknown image: from `VK_IMAGE_LAYOUT_UNDEFINED` in the prologue
-     * - an `EXCLUSIVE` resource of another queue family: the release operation in `releases` of
-     *   the last queue, the acquire operation in the prologue
-     * - an `EXCLUSIVE` image of another queue family with a discard or an undefined last layout:
-     *   from `VK_IMAGE_LAYOUT_UNDEFINED` in the prologue, no transfer
-     * - else: the barriers of `ResourceTracker::append()` in the prologue
-     * @param recording the states of the recording
-     * @param queue of the recording
+     * @details resolves the first uses of the recording, also across queue families
      * @param[out] prologue gets the barriers, record it before the recording
      * @param[out] releases gets the release operations per last queue
      */

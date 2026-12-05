@@ -24,10 +24,6 @@ constexpr cvk::BarrierScope ACQUIRE_SRC{.stages = VK_PIPELINE_STAGE_2_ALL_COMMAN
 /**
  * sets the queue families of a queue family ownership transfer
  * @tparam Barrier `cvk::ImageBarrierInfo` or `cvk::BufferBarrierInfo`
- * @param barrier of the release or the acquire operation
- * @param lastFamily queue family of the last use
- * @param family queue family of the first use
- * @return the barrier with the families
  */
 template<class Barrier>
 [[nodiscard]] constexpr Barrier transfer(
