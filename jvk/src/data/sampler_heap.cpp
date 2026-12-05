@@ -39,7 +39,8 @@ void SamplerHeap::destroy() {
 auto SamplerHeap::insert(cvk::SamplerConfig const& config) const -> Sampler {
     std::scoped_lock const lock{*_mutexPtr};
 
-    if(auto const it = _indices.find(config); it != _indices.end()) {
+    auto const it = _indices.find(config);
+    if(it != _indices.end()) {
         ++_slots[it->second].refs;
         return Sampler{*this, it->second};
     }

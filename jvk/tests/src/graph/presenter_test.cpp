@@ -95,7 +95,8 @@ namespace {
     ) {
         if(gatePtr != nullptr)
             info.waits.push_back({.semaphore = *gatePtr, .value = 1});
-        if(auto const* const semaphorePtr = acquire_semaphore(image))
+        auto const* const semaphorePtr = acquire_semaphore(image);
+        if(semaphorePtr != nullptr)
             info.binaryWaits.emplace_back(*semaphorePtr);
         else
             info.waits.push_back(std::get<SemaphoreSubmitInfo>(image.wait()));
@@ -196,7 +197,8 @@ namespace {
      */
     template<VkResult Result>
     VKAPI_ATTR VkResult VKAPI_CALL failing_present(VkQueue queue, VkPresentInfoKHR const* info) {
-        if(auto const result = realQueuePresent(queue, info); result < 0)
+        auto const result = realQueuePresent(queue, info);
+        if(result < 0)
             return result;
         if(info->pResults != nullptr)
             for(uint32_t i = 0; i < info->swapchainCount; ++i)

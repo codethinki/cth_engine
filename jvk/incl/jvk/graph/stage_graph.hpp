@@ -39,13 +39,11 @@ namespace jvk {
 /**
  * stages with their waits, once per frame, in frame slots
  * @details
- * - one `Semaphore` per stage slot: the submit or the skip of frame N signals N
- * - the frame numbers start at `firstFrameNumber()`, the semaphores at the number before: a wait for a frame before
- *   the first frame is reached from the start
  * - the stages of a frame record at the same time, on any thread
- * - the submits of a stage follow the frame order
- * - the resource states after all submits resolve the first uses of each submit in its prologue
- * - a resource of another queue family: the last queue releases it, the prologue acquires it
+ * - the submit or the skip of frame N signals N on `Stage::semaphore()`, a wait for a frame
+ *   before `firstFrameNumber()` is reached from the start
+ * - the first uses of a submit resolve against the resource states after all submits, also
+ *   across queue families
  */
 class StageGraph {
 public:
@@ -54,7 +52,6 @@ public:
     // no base constructor and create(): the graph has no wrap or release
     /**
      * creates the stage slots and the frame slots
-     * @details computes `firstFrameNumber()` from the config
      * @pre `Core::created()`
      * @pre the config passes `Config::debug_check()`
      * @throws cvk::vk_result_exception result of a create of the semaphores or command buffers
@@ -63,33 +60,20 @@ public:
 
     /**
      * waits until the gpu finished the submits of every slot, destroys the slots
-     * @details skips the unsubmitted stages first, their waiters go on:
-     * - the stages of the frame of the last `nextFrame()`
-     * - a stage with an exception outside of a `scoped_submit`
-     * - a stage that a failed `submit()` or `skip()` left `UNSUBMITTED`
-     * @details
-     * - the skip drops the images of `Stage::present()`, see `StageGraph::skip()`
-     * - waits for the end of every submission
-     * - a failed skip terminates: the waiters of the stage would hang
-     * - a failed wait does not stop the destruction
+     * @details skips the unsubmitted stages first, see `skip()`
+     * @details a failed skip terminates: the waiters of the stage would hang
      * @attention blocks the calling thread: a worker of the core must be free for the submissions
      */
     ~StageGraph();
 
     /**
      * constructs the frame and its stages in the next slot
-     * @details the old frame of the slot: awaits `StageSlot::submitDone` of its stages: their
-     *  submissions ended the submits, the presents and the drops, then the stages: the gpu
-     *  finished them, both with `cth::co::all()` and `std::execution::seq`
-     * @return the frame of the slot
-     * @pre every stage of the frame before is submitted or skipped: `Stage::submit()`,
-     *  `Stage::skip()` or the end of its `scoped_submit`
+     * @details waits until the gpu finished the old frame of the slot
+     * @pre every stage of the frame before is submitted or skipped
      * @pre no stage of the frame before records or submits: `nextFrame()` ends the frame
-     * @throws std::exception the first error of a submission, a `submit()` or a `skip()`, stored
-     *  before the call
+     * @throws std::exception the first stored error of a submission, a `submit()` or a `skip()`
      * @throws cth::except::group_coro_exception reason: the wait for a stage of the old frame
-     *  failed, after the waits for all its stages: `exceptions()` holds the
-     *  `cth::except::coro_exception` per stage
+     *  failed, `exceptions()` holds a `cth::except::coro_exception` per stage
      * @attention not thread safe
      */
     [[nodiscard]] cth::co::executor_task<Frame&> nextFrame();
@@ -97,52 +81,26 @@ public:
     /**
      * submits the primary of the stage
      * @details
-     * - sets the status of the stage to `SUBMITTED`
-     * - thread safe for different stages
-     * - returns at once, the strand of the queue submits after the waited stages submitted
-     * - resolves the first uses of the primary against the resource states after all submits
-     * - an unknown image: the prologue transitions it from `VK_IMAGE_LAYOUT_UNDEFINED`
-     * - an `EXCLUSIVE` resource of another queue family: `Queue::transfer()` of the release
-     *   operation on its last queue, the prologue acquires it
-     * - waits for the stage waits of the config and the waits of `Stage::await()`
-     * - signals `Stage::semaphore()` with `Stage::frameNumber()`
-     * - the images of `Stage::present()`: uses after the primary, in the epilogue, the submit
-     *   signals their present semaphores and their ready points, `Presenter::present()` follows
-     *   the submit, see `Stage::present()`
-     * - erases the state of a presented image in the graph before `Presenter::present()`: the
-     *   next acquire of the image assumes it again
-     * - another queue family of the last use of a presented image: the last queue releases it,
-     *   the epilogue acquires it
-     * - another queue family of the presenter queue: the epilogue releases the image,
-     *   `Queue::transfer()` on the presenter queue acquires it and signals the present semaphore
-     * - an error of the submission: skips, `nextFrame()` rethrows the error
-     * - a failed present: the presenter of the image gets the error, see `Presenter::present()`
-     * - a failed transfer: drops the image, see `Presenter::drop()`
-     * - after the gpu finished: destroys the retained objects
-     * @details a failure here, `vkEndCommandBuffer()` or the allocation of the submission:
-     * - no throw, the stage stays `UNSUBMITTED`
-     * - the next `nextFrame()` rethrows the failure
-     * - `~StageGraph()` skips the stage
-     * @pre the stage is of this graph
-     * @pre `Stage::begin()` in this frame
-     * @pre `Stage::status()` is `UNSUBMITTED`
-     * @pre the primary and its executed secondaries belong to the queue family of `Stage::queue()`
+     * - returns at once, the submit follows the waited stages
+     * - resolves the first uses against the states after all submits, also across queue families
+     * - waits for the stage waits of the config and `Stage::await()`, signals `Stage::semaphore()`
+     * - presents the images of `Stage::present()` after the submit, a failed present or transfer
+     *   goes to their presenter
+     * - destroys the retained objects after the gpu finished
+     * @details a failure: no throw, the stage stays `UNSUBMITTED`, the next `nextFrame()`
+     *  rethrows it
+     * @pre the stage is of this graph, `Stage::begin()` in this frame, `Stage::status()` is
+     *  `UNSUBMITTED`
+     * @pre the primary and its secondaries belong to the queue family of `Stage::queue()`
      * @note ends the rendering and the primary
+     * @note thread safe for different stages
      */
     void submit(Stage&) noexcept;
 
     /**
      * submits no work for the stage in this frame
-     * @details sets the status of the stage to `SKIPPED`, thread safe for different stages
-     * @details returns at once, the strand of the queue submits after the waited stages submitted
-     * @details skip submit on the queue of the stage, no command buffers:
-     * - waits for the stage waits of the config and the waits of `Stage::await()`
-     * - signals `Stage::semaphore()` with `Stage::frameNumber()`
-     * @details the skip signals the ready points of the images of `Stage::present()`, then erases
-     *  their states in the graph and drops them, see `Presenter::drop()`
-     * @details after the gpu finished the skip submit: destroys the retained objects
-     * @details a begun primary: ends its rendering and the primary, discards the recording
-     * @details a failure: the failure of `submit()`
+     * @details like `submit()` without the primary: waits and signals, drops the images of
+     *  `Stage::present()`, discards a begun recording
      * @pre the stage is of this graph
      * @pre `Stage::status()` is `UNSUBMITTED`
      */
@@ -150,21 +108,18 @@ public:
 
     /**
      * sets the state of the image after all submits, without a barrier
-     * @details
-     * - the first use of the next submit starts from the state
-     * - thread safe
      * @pre the submissions before that use the image appended their states: they are marked
+     * @note thread safe
      * @see `ResourceTracker::assume()`
      */
     void assume(cvk::Image const&, ImageState const& state);
 
     /**
      * removes the state and the last queue of the image
-     * @details
-     * - call it before the image is destroyed: a new image can get its handle
-     * - `Stage::retain()` does it for the retained images
-     * - thread safe
+     * @details call it before the image is destroyed: a new image can get its handle
+     * @details `Stage::retain()` does it for the retained images
      * @pre the gpu finished the last submit that uses the image
+     * @note thread safe
      */
     void erase(cvk::Image const&);
 
@@ -251,7 +206,7 @@ private:
     );
 
     /** @return the value that the transfer signals */
-    [[nodiscard]] cth::co::executor_task<SemaphoreSubmitInfo> transferToPresenter(
+    [[nodiscard]] cth::co::executor_task<SemaphoreSubmitInfo> transfer(
         dev::StageSlot const&,
         uint64_t frameNumber,
         Presenter::AcquiredImage const&

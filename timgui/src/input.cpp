@@ -13,7 +13,8 @@ void add_event(ImGuiIO& io, cgfw::window_event const& event, modifier_keys& modi
         cth::var::overload{
             [&](cth::io::key_update const& update) {
                 auto const& state = update.data;
-                if(auto const buttonOpt = to_imgui_button(state.exKey.key)) {
+                auto const buttonOpt = to_imgui_button(state.exKey.key);
+                if(buttonOpt.has_value()) {
                     io.AddMouseButtonEvent(*buttonOpt, state.down);
                     return;
                 }
@@ -22,7 +23,8 @@ void add_event(ImGuiIO& io, cgfw::window_event const& event, modifier_keys& modi
                 if(key == ImGuiKey_None)
                     return;
 
-                if(auto const mod = to_imgui_mod(key); mod != ImGuiMod_None)
+                auto const mod = to_imgui_mod(key);
+                if(mod != ImGuiMod_None)
                     io.AddKeyEvent(mod, modifiers.set(key, state.down));
                 io.AddKeyEvent(key, state.down);
             },

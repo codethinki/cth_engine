@@ -67,6 +67,8 @@ StageSlot::StageSlot(
 }
 
 cth::co::executor_task<void> StageSlot::awaitMarks(uint64_t frameNumber) const noexcept {
+    // a loop, no co::all(): a set mark returns at once, the wait ends with the last mark either way,
+    // the loop allocates nothing
     co_await previous->semaphore.submitted(frameNumber - 1);
     for(auto const& wait : slotSubmit.waits)
         co_await wait.semaphore->submitted(wait.value);
@@ -130,9 +132,8 @@ std::pair<bool, bool> StageSlot::recordBarriers(cvk::Barrier const& prologueBarr
 cvk::HeapInheritance StageSlot::boundHeaps(Core const& core, Queue const& queue) {
     cvk::Core const& vk = core;
     auto const* familyPtr = vk.physicalDevice().queueFamily(queue.vk().familyIndex());
-    bool const binds = familyPtr != nullptr
-        && (familyPtr->vkProperties.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
-        != 0;
+    VkQueueFlags const queueFlags = familyPtr != nullptr ? familyPtr->vkProperties.queueFlags : 0;
+    bool const binds = (queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) != 0;
     if(!binds)
         return {};
 

@@ -239,9 +239,13 @@ cth::co::executor_task<void> StageGraph::submitRecording(dev::StageSlot& stageSl
     // the queue of the stage and the presenter queue of one family: the submit signals the
     // present semaphore, another family: the transfer to the presenter queue signals it
     auto const family = queue.vk().familyIndex();
-    for(auto const& image : stageSlot.presents)
-        if(image.presenter().queue().vk().familyIndex() == family)
-            info.binarySignals.emplace_back(image.presentSemaphore());
+    auto const sameFamily = [family](Presenter::AcquiredImage const& image) {
+        return image.presenter().queue().vk().familyIndex() == family;
+    };
+    info.binarySignals.append_range(
+        stageSlot.presents | std::views::filter(sameFamily)
+        | std::views::transform(&Presenter::AcquiredImage::presentSemaphore)
+    );
 
     stageSlot.slotSubmit.addCmdBuffers(info, withPrologue, withEpilogue);
     co_await queue.submit(info);
@@ -316,7 +320,7 @@ cth::co::executor_task<void> StageGraph::presentImage(
     }
 
     std::optional<SemaphoreSubmitInfo> transferredOpt = std::nullopt;
-    try { transferredOpt = co_await transferToPresenter(stageSlot, frameNumber, image); }
+    try { transferredOpt = co_await transfer(stageSlot, frameNumber, image); }
     catch(...) { _submissions.store(std::current_exception()); }
     // a failed transfer: the image goes back behind the submit that released it, the submit
     // signaled its ready point
@@ -332,7 +336,7 @@ cth::co::executor_task<void> StageGraph::presentImage(
     catch(...) { _submissions.store(std::current_exception()); }
 }
 
-cth::co::executor_task<SemaphoreSubmitInfo> StageGraph::transferToPresenter(
+cth::co::executor_task<SemaphoreSubmitInfo> StageGraph::transfer(
     dev::StageSlot const& stageSlot,
     uint64_t frameNumber,
     Presenter::AcquiredImage const& image

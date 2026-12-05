@@ -86,8 +86,8 @@ private:
     using last_queue_map_t = cth::dt::flat_hash_map<Key, cth::ref_wrapper<Queue>>;
 
     // the barriers that ResourceTracker::append() does not add: an unknown image, a transfer
-    /** the caller holds `_mutex` */
-    void appendImage(
+    /** externally synced */
+    void append(
         ResourceTracker const& recording,
         ImageMip const&,
         cvk::queue_family_index_t family,
@@ -95,8 +95,8 @@ private:
         release_map_t& releases
     );
 
-    /** the caller holds `_mutex` */
-    void appendBuffer(
+    /** externally synced */
+    void append(
         ResourceTracker const& recording,
         VkBuffer,
         VkSharingMode sharingMode,
@@ -105,7 +105,7 @@ private:
         release_map_t& releases
     );
 
-    /** the caller holds `_mutex` */
+    /** externally synced */
     void recordLastQueues(ResourceTracker const& recording, Queue& queue);
 
     /** @return the last queue, `nullptr` -> no last queue or a queue of `family` */
@@ -116,11 +116,11 @@ private:
         cvk::queue_family_index_t family
     );
 
-    /** the caller holds `_mutex` */
-    void eraseStates(VkImage, uint32_t mipLevels);
+    /** externally synced */
+    void erase(VkImage, uint32_t mipLevels);
 
-    /** the caller holds `_mutex` */
-    void eraseStates(VkBuffer);
+    /** externally synced */
+    void erase(VkBuffer);
 
     std::mutex _mutex{}; ///< locks the members below
 

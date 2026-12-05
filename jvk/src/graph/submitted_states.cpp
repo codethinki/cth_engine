@@ -20,9 +20,9 @@ void SubmittedStates::append(
 
     std::scoped_lock const lock{_mutex};
     for(auto const& imageMip : recording.images())
-        appendImage(recording, imageMip, family, prologue, releases);
+        append(recording, imageMip, family, prologue, releases);
     for(auto const& [vkBuffer, sharingMode] : recording.buffers())
-        appendBuffer(recording, vkBuffer, sharingMode, family, prologue, releases);
+        append(recording, vkBuffer, sharingMode, family, prologue, releases);
 
     _tracker.append(recording, prologue);
     recordLastQueues(recording, queue);
@@ -39,25 +39,25 @@ void SubmittedStates::erase(cvk::Image const& image) {
     cvk::Image::debug_check(image);
 
     std::scoped_lock const lock{_mutex};
-    eraseStates(image.get(), image.mipLevels());
+    erase(image.get(), image.mipLevels());
 }
 
 void SubmittedStates::erase(cvk::BaseBuffer const& buffer) {
     cvk::BaseBuffer::debug_check(buffer);
 
     std::scoped_lock const lock{_mutex};
-    eraseStates(buffer.get());
+    erase(buffer.get());
 }
 
 void SubmittedStates::erase(RetainedResources const& retained) {
     std::scoped_lock const lock{_mutex};
     for(auto const& [vkImage, mipLevels] : retained.images)
-        eraseStates(vkImage, mipLevels);
+        erase(vkImage, mipLevels);
     for(auto const vkBuffer : retained.buffers)
-        eraseStates(vkBuffer);
+        erase(vkBuffer);
 }
 
-void SubmittedStates::appendImage(
+void SubmittedStates::append(
     ResourceTracker const& recording,
     ImageMip const& imageMip,
     cvk::queue_family_index_t family,
@@ -95,7 +95,7 @@ void SubmittedStates::appendImage(
     prologue.add(vkImage, aspectMask, firstOpt->acquire(*lastOpt, lastFamily, family, mipLevel));
 }
 
-void SubmittedStates::appendBuffer(
+void SubmittedStates::append(
     ResourceTracker const& recording,
     VkBuffer vkBuffer,
     VkSharingMode sharingMode,
@@ -142,14 +142,14 @@ Queue* SubmittedStates::otherFamilyQueue(
     return &it->second.get();
 }
 
-void SubmittedStates::eraseStates(VkImage vkImage, uint32_t mipLevels) {
+void SubmittedStates::erase(VkImage vkImage, uint32_t mipLevels) {
     for(uint32_t level = 0; level < mipLevels; ++level) {
         _tracker.erase(vkImage, level);
         _imageQueues.erase(image_mip_t{vkImage, level});
     }
 }
 
-void SubmittedStates::eraseStates(VkBuffer vkBuffer) {
+void SubmittedStates::erase(VkBuffer vkBuffer) {
     _tracker.erase(vkBuffer);
     _bufferQueues.erase(vkBuffer);
 }

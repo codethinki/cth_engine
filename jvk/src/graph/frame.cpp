@@ -53,7 +53,8 @@ cth::co::executor_task<std::optional<SwapchainImage>> Frame::acquire(
     };
 
     // the first barrier of the image chains with the wait
-    if(auto const* const semaphorePtr = image.acquireSemaphore())
+    auto const* const semaphorePtr = image.acquireSemaphore();
+    if(semaphorePtr != nullptr)
         acquireStage.await(*semaphorePtr, stages);
     else {
         auto ready = std::get<SemaphoreSubmitInfo>(image.wait());

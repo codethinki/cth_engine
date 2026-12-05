@@ -380,7 +380,8 @@ namespace {
      * presents, then reports a lost surface for every swapchain
      */
     VKAPI_ATTR VkResult VKAPI_CALL lost_present(VkQueue queue, VkPresentInfoKHR const* info) {
-        if(auto const result = realQueuePresent(queue, info); result < 0)
+        auto const result = realQueuePresent(queue, info);
+        if(result < 0)
             return result;
         if(info->pResults != nullptr)
             for(uint32_t i = 0; i < info->swapchainCount; ++i)
