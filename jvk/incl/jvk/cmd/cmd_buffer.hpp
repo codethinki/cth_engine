@@ -141,7 +141,7 @@ public:
     /**
      * the end of the scope does nothing, the caller ends the recording
      */
-    void release() { [[maybe_unused]] auto* const cmdBufferPtr = _cmdBufferPtr.release(); }
+    void release() { std::ignore = _cmdBufferPtr.release(); }
 
     [[nodiscard]] CmdBuffer* operator->() const { return _cmdBufferPtr.get(); }
     [[nodiscard]] CmdBuffer& operator*() const { return *_cmdBufferPtr; }

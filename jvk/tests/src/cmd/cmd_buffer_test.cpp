@@ -19,6 +19,7 @@
 #include <concepts>
 #include <cstdint>
 #include <numeric>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -47,7 +48,7 @@ namespace {
      * ends the command buffer, then reports out of memory: a failed end without an invalid buffer
      */
     VKAPI_ATTR VkResult VKAPI_CALL failing_end(VkCommandBuffer vkBuffer) {
-        [[maybe_unused]] auto const result = realEndCommandBuffer(vkBuffer);
+        std::ignore = realEndCommandBuffer(vkBuffer);
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
 

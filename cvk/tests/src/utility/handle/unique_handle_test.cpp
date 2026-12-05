@@ -15,6 +15,7 @@
 
 #include <concepts>
 #include <cstddef>
+#include <tuple>
 #include <utility>
 
 
@@ -27,12 +28,7 @@ namespace {
             .flags = 0
         };
         VkFence vkFence = VK_NULL_HANDLE;
-        [[maybe_unused]] auto const result = core.functions()->vkCreateFence(
-            core.vkDevice(),
-            &info,
-            nullptr,
-            &vkFence
-        );
+        std::ignore = core.functions()->vkCreateFence(core.vkDevice(), &info, nullptr, &vkFence);
         return vkFence;
     }
 

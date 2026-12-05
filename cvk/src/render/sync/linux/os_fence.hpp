@@ -6,6 +6,8 @@
 
 #include <cth/os/exception.hpp>
 
+#include <tuple>
+
 /**
  * @file linux/os_fence.hpp
  * linux implementation of `Fence::exportOsHandle()`, a sync fd
@@ -57,7 +59,7 @@ cth::os::unique_native_handle Fence::exportOsHandle() const {
     ) {}
 
     // the import owns the copy now
-    [[maybe_unused]] auto const imported = copy.release();
+    std::ignore = copy.release();
 
     return exported;
 }

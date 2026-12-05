@@ -19,6 +19,7 @@
 #include <array>
 #include <chrono>
 #include <limits>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -337,7 +338,7 @@ CVK_TEST(Swapchain, present_after_a_present_that_was_not_enqueued) {
     auto* const table = const_cast<VolkDeviceTable*>(context.core.functions());
     auto const realQueuePresent = std::exchange(table->vkQueuePresentKHR, unenqueued_present);
     try {
-        [[maybe_unused]] auto const result = swapchain.present(*index);
+        std::ignore = swapchain.present(*index);
         ADD_FAILURE() << "the present must throw";
     }
     catch(vk_result_exception const& e) { EXPECT_EQ(e.vkResult(), VK_ERROR_OUT_OF_HOST_MEMORY); }

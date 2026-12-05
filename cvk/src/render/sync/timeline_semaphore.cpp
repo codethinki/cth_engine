@@ -4,6 +4,7 @@
 #include "cvk/utility/vk_exceptions.hpp"
 
 #include <limits>
+#include <tuple>
 #include <utility>
 
 
@@ -90,7 +91,7 @@ VkResult TimelineSemaphore::wait(uint64_t value, uint64_t timeout) const {
 }
 
 void TimelineSemaphore::wait(uint64_t value) const {
-    [[maybe_unused]] auto const result = wait(value, std::numeric_limits<uint64_t>::max());
+    std::ignore = wait(value, std::numeric_limits<uint64_t>::max());
 }
 
 uint64_t TimelineSemaphore::gpuValue() const {

@@ -4,6 +4,7 @@
 #include "cvk/render/sync/timeline_semaphore.hpp"
 
 #include <concepts>
+#include <tuple>
 
 
 namespace cvk {
@@ -103,7 +104,7 @@ CVK_TEST(TimelineSemaphore, submit_signals_the_next_value) {
 CVK_TEST(TimelineSemaphore, release_and_wrap_keep_the_counter) {
     test::Context const context{};
     TimelineSemaphore semaphore{context.core, create};
-    [[maybe_unused]] auto const signaled = semaphore.signal();
+    std::ignore = semaphore.signal();
 
     auto const state = semaphore.release();
     EXPECT_FALSE(semaphore.created());

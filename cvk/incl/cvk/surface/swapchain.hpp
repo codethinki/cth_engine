@@ -258,9 +258,8 @@ private:
     struct ReleasingImage {
         explicit ReleasingImage(Image image) : image{std::move(image)} {}
         ~ReleasingImage() {
-            if(image.created()) {
-                [[maybe_unused]] auto const state = image.release();
-            }
+            if(image.created())
+                std::ignore = image.release();
         }
 
         Image image;

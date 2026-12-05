@@ -26,6 +26,7 @@
 #include <ranges>
 #include <semaphore>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -649,7 +650,7 @@ JVK_TEST(Presenter, failed_present_arrives_once_at_the_next_acquire) {
     }
 
     try {
-        [[maybe_unused]] auto const imageOpt = acquire(core, presenter);
+        std::ignore = acquire(core, presenter);
         ADD_FAILURE() << "the acquire must rethrow the failure of the present";
     }
     catch(cvk::vk_result_exception const& e) { EXPECT_EQ(e.vkResult(), VK_ERROR_SURFACE_LOST_KHR); }
@@ -680,7 +681,7 @@ JVK_TEST(Presenter, present_without_an_enqueue_leaves_no_fence_pending) {
     }
 
     try {
-        [[maybe_unused]] auto const imageOpt = acquire(core, presenter);
+        std::ignore = acquire(core, presenter);
         ADD_FAILURE() << "the acquire must rethrow the failure of the present";
     }
     catch(cvk::vk_result_exception const& e) {

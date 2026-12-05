@@ -6,6 +6,7 @@
 #include "cvk/utility/vk_exceptions.hpp"
 
 #include <limits>
+#include <tuple>
 
 
 namespace cvk {
@@ -119,7 +120,7 @@ VkResult Fence::wait(uint64_t timeout) const {
 }
 
 void Fence::wait() const {
-    [[maybe_unused]] auto const result = wait(std::numeric_limits<uint64_t>::max());
+    std::ignore = wait(std::numeric_limits<uint64_t>::max());
 }
 
 VkResult Fence::waitReset(uint64_t timeout) const {

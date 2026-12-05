@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <optional>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -158,8 +159,7 @@ JVK_TEST(ResourceHeap, a_full_area_throws) {
     auto const only = core.resourceHeap().insert(cvk::SampledImageDescriptor{texture});
 
     EXPECT_THROW(
-        [[maybe_unused]]
-        auto const full = core.resourceHeap().insert(cvk::SampledImageDescriptor{texture}),
+        std::ignore = core.resourceHeap().insert(cvk::SampledImageDescriptor{texture}),
         jvk_exception
     );
 }
@@ -345,11 +345,7 @@ JVK_TEST(SamplerHeap, the_cell_lives_until_the_last_handle) {
 
     first.reset();
     // the copy keeps the only cell
-    EXPECT_THROW(
-        [[maybe_unused]]
-        auto const full = heap.insert(nearest),
-        jvk_exception
-    );
+    EXPECT_THROW(std::ignore = heap.insert(nearest), jvk_exception);
 
     copy.reset();
     auto const other = heap.insert(nearest);
@@ -372,11 +368,7 @@ JVK_TEST(SamplerHeap, a_retained_sampler_keeps_its_cell_until_the_gpu_finished) 
     }
     gate.markSubmitted(1);
     core.executor().sync_wait(await_submitted(stage));
-    EXPECT_THROW(
-        [[maybe_unused]]
-        auto const full = heap.insert(nearest),
-        jvk_exception
-    );
+    EXPECT_THROW(std::ignore = heap.insert(nearest), jvk_exception);
 
     host_signal(gate, 1);
     wait(core, stage);
@@ -384,7 +376,7 @@ JVK_TEST(SamplerHeap, a_retained_sampler_keeps_its_cell_until_the_gpu_finished) 
     bool inserted = false;
     while(!inserted && std::chrono::steady_clock::now() < deadline) {
         try {
-            [[maybe_unused]] auto const sampler = heap.insert(nearest);
+            std::ignore = heap.insert(nearest);
             inserted = true;
         }
         catch(jvk_exception const&) { std::this_thread::sleep_for(std::chrono::milliseconds{1}); }

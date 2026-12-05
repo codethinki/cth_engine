@@ -12,6 +12,7 @@
 #include <array>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 
@@ -172,7 +173,7 @@ CVK_TEST(PhysicalDevice, find_supported_format) {
     EXPECT_EQ(format, VK_FORMAT_R8G8B8A8_UNORM);
 
     auto const findNone = [&] {
-        [[maybe_unused]] auto const none = device.findSupportedFormat(
+        std::ignore = device.findSupportedFormat(
             {},
             VK_IMAGE_TILING_OPTIMAL,
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT

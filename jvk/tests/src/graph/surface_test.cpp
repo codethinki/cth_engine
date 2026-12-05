@@ -30,6 +30,7 @@
 #include <optional>
 #include <semaphore>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -906,7 +907,7 @@ JVK_TEST(Surface, failed_present_arrives_at_the_next_acquire_and_not_at_next_fra
     auto& stage = frame.stage(0);
     // the acquire rethrows the error of the present before
     try {
-        [[maybe_unused]] auto const image = acquire(core, frame, surface, stage);
+        std::ignore = acquire(core, frame, surface, stage);
         ADD_FAILURE() << "the acquire must rethrow the error of the present";
     }
     catch(cvk::vk_result_exception const& e) { EXPECT_EQ(e.vkResult(), VK_ERROR_SURFACE_LOST_KHR); }

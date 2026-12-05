@@ -14,6 +14,7 @@
 #include <array>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 
 
@@ -110,7 +111,7 @@ cth::co::executor_task<void> Presenter::present(AcquiredImage image) {
     auto const acquireNumber = image.acquireNumber();
     auto const* const semaphorePtr = image.acquireSemaphore();
     // the present hands the image back
-    [[maybe_unused]] auto* const presenterPtr = image._presenter.release();
+    std::ignore = image._presenter.release();
 
     // the images acquired before first: the presents follow the acquire order
     co_await _handedBack.wait(acquireNumber - 1);
@@ -173,7 +174,7 @@ void Presenter::drop(AcquiredImage image) {
     debug_check_image(*this, image);
     auto const ready = image.ready();
     auto const [imageIdx, acquireNumber, wait] = image._presenter.get_deleter();
-    [[maybe_unused]] auto* const presenterPtr = image._presenter.release();
+    std::ignore = image._presenter.release();
 
     spare(imageIdx, acquireNumber, wait, ready);
 }
