@@ -25,9 +25,10 @@ class Instance;
 }
 
 namespace cgfw {
-using cvk::create;
-using cvk::create_t;
+class Context;
+}
 
+namespace cgfw {
 /**
  * creation flags of a `Window`
  * @details the values of the `RGFW_windowFlags`
@@ -73,7 +74,6 @@ namespace dev {
 /**
  * `RGFW_window` wrapper
  * @details a window of the platform: Win32 or Wayland
- * @details the first window initializes RGFW, the destruction of the last one deinitializes it
  * @details `pollEvents()` handles the events of every window
  * @details `events()` holds the input events of the window
  * @attention not thread safe, also across windows
@@ -115,7 +115,7 @@ public:
      * constructs and creates
      * @details calls @ref Window(Config), `create()`
      */
-    explicit Window(Config, create_t);
+    Window(Config, Context const&);
 
     /**
      * @note calls `optDestroy()`
@@ -132,18 +132,16 @@ public:
 
     /**
      * creates the window with the config
-     * @details RGFW is not initialized -> initializes RGFW with Vulkan first
+     * @param context proves that RGFW is initialized
      * @pre `Config::debug_check()` passes for the config
      * @post `created()`
      * @note calls `optDestroy()`
-     * @throws cgfw::cgfw_exception reason: `RGFW_init()` failed, e.g. no display
      * @throws cgfw::cgfw_exception reason: `RGFW_createWindow()` failed
      */
-    void create();
+    void create(Context const& context);
 
     /**
      * destroys and forgets
-     * @details the last window deinitializes RGFW
      * @pre `created()`
      * @pre every surface of the window is destroyed
      */
@@ -212,7 +210,6 @@ public:
 
     /**
      * closes the window and frees it
-     * @details the last window of RGFW deinitializes RGFW
      */
     static void destroy(RGFW_window&);
 
@@ -222,8 +219,6 @@ public:
 
 private:
     void forget();
-
-    static void deinitWithoutWindows();
 
     Config _config;
     cvk::unique_handle<handle_t, dev::window_deleter> _handle{};
@@ -240,6 +235,7 @@ public:
 
 /**
  * @return the instance extensions of `Window::surface()`
+ * @details needs no `Context`
  */
 [[nodiscard]] std::vector<std::string> instance_extensions();
 }
