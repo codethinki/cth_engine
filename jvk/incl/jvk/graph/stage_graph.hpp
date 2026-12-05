@@ -2,6 +2,7 @@
 #include "frame.hpp"
 #include "stage.hpp"
 #include "stage_graph_config.hpp"
+#include "submitted_states.hpp"
 
 #include "jvk/base/stasis.hpp"
 #include "jvk/sync/resource_tracker.hpp"
@@ -13,14 +14,13 @@
 
 #include <cth/coro/catching_scope.hpp>
 #include <cth/coro/tasks/executor_task.hpp>
-#include <cth/data/hash_map.hpp>
 #include <cth/ptr/ref_wrapper.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <exception>
-#include <mutex>
+#include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -76,8 +76,6 @@ public:
      */
     ~StageGraph();
 
-    // awaits Stage::submitted() of the old frame: the gpu can finish before the submission marks
-    // the submit
     /**
      * constructs the frame and its stages in the next slot
      * @details the old frame of the slot: awaits `StageSlot::submitDone` of its stages: their
@@ -104,8 +102,8 @@ public:
      * - returns at once, the strand of the queue submits after the waited stages submitted
      * - resolves the first uses of the primary against the resource states after all submits
      * - an unknown image: the prologue transitions it from `VK_IMAGE_LAYOUT_UNDEFINED`
-     * - an `EXCLUSIVE` resource of another queue family: `Queue::transfer()` of the release half on
-     *   its last queue, the prologue acquires it
+     * - an `EXCLUSIVE` resource of another queue family: `Queue::transfer()` of the release
+     *   operation on its last queue, the prologue acquires it
      * - waits for the stage waits of the config and the waits of `Stage::await()`
      * - signals `Stage::semaphore()` with `Stage::frameNumber()`
      * - the images of `Stage::present()`: uses after the primary, in the epilogue, the submit
@@ -186,12 +184,24 @@ public:
     [[nodiscard]] constexpr Config const& config() const { return _config; }
 
 private:
-    using image_mip_t = std::pair<VkImage, uint32_t>;
+    using release_map_t = dev::SubmittedStates::release_map_t;
 
-    template<class Key>
-    using last_queue_map_t = cth::dt::flat_hash_map<Key, cth::ref_wrapper<Queue>>;
+    [[nodiscard]] auto allStageSlots() {
+        return _frameSlots | std::views::transform(&dev::FrameSlot::stageSlots) | std::views::join;
+    }
 
-    using release_map_t = cth::dt::flat_hash_map<Queue*, cvk::Barrier>;
+    [[nodiscard]] auto allStages() {
+        return _frameSlots | std::views::transform(&dev::FrameSlot::stages) | std::views::join;
+    }
+
+    /** also for the frames before `firstFrameNumber()` */
+    [[nodiscard]] dev::FrameSlot& slotOf(uint64_t frameNumber);
+
+    void connect(dev::StageSlot&);
+
+    void skipUnsubmitted();
+
+    void waitForGpu();
 
     /** a failure stores its error, the stage stays `UNSUBMITTED` */
     void detachSubmission(Stage&, Stage::Status targetStatus) noexcept;
@@ -208,20 +218,24 @@ private:
         Stage::Status targetStatus
     );
 
-    /** the caller holds `_statesMutex` */
-    void append(
-        ResourceTracker const& recording,
-        Queue& queue,
-        cvk::Barrier& prologue,
-        release_map_t& releases
+    [[nodiscard]] cth::co::executor_task<void> submitRecording(dev::StageSlot&);
+
+    void appendPresents(dev::StageSlot&, release_map_t& releases);
+
+    // noexcept: a failed start of the task leaves the slot unmarked, the waiters would hang
+    [[nodiscard]] cth::co::executor_task<void> skipSubmit(dev::StageSlot&) noexcept;
+
+    [[nodiscard]] cth::co::executor_task<void> retire(
+        dev::StageSlot&,
+        uint64_t frameNumber,
+        dev::RetainedResources const& retained,
+        Stasis::pos stasisEnd
     );
 
     // jvk waits: they join the jvk extra waits of the stage
     [[nodiscard]] cth::co::executor_task<std::vector<SemaphoreSubmitInfo>> release(
         release_map_t releases
     );
-
-    void presentBarriers(dev::StageSlot&);
 
     /**
      * presents the images of the stage slot after the submit, a failed transfer drops its image
@@ -230,79 +244,40 @@ private:
      */
     [[nodiscard]] cth::co::executor_task<void> present(dev::StageSlot&, uint64_t frameNumber);
 
+    [[nodiscard]] cth::co::executor_task<void> presentImage(
+        dev::StageSlot const&,
+        uint64_t frameNumber,
+        Presenter::AcquiredImage&
+    );
+
+    /** @return the value that the transfer signals */
+    [[nodiscard]] cth::co::executor_task<SemaphoreSubmitInfo> transferToPresenter(
+        dev::StageSlot const&,
+        uint64_t frameNumber,
+        Presenter::AcquiredImage const&
+    );
+
+    /**
+     * erases the state of the image in the graph, then presents it, see `Presenter::present()`
+     * @pre the submit or the transfer of its stage signals
+     *  `Presenter::AcquiredImage::presentSemaphore()`
+     */
+    [[nodiscard]] cth::co::executor_task<void> handOver(Presenter::AcquiredImage);
+
     /**
      * erases the state of the image in the graph, then drops it, see `Presenter::drop()`
      * @pre the submit or the skip of its stage signaled `Presenter::AcquiredImage::ready()`
      */
     void handBack(Presenter::AcquiredImage);
 
-    /** the caller holds `_statesMutex` */
-    void eraseStates(VkImage, uint32_t mipLevels);
-
-    /** the caller holds `_statesMutex` */
-    void eraseStates(VkBuffer);
-
     static void endPrimary(PrimaryCmdBuffer&);
-
-    /** `src` waits for the stages of the first use, no access: like `cvk::layout_transition()` */
-    [[nodiscard]] static cvk::ImageBarrierInfo fromUndefined(
-        ImageState const& first,
-        uint32_t mipLevel
-    );
-
-    /**
-     * @param barrier `ImageBarrierInfo` or `BufferBarrierInfo`
-     * @return the barrier with the families of the transfer
-     */
-    template<class Barrier>
-    [[nodiscard]] static constexpr Barrier transfer(
-        Barrier barrier,
-        cvk::queue_family_index_t lastFamily,
-        cvk::queue_family_index_t family
-    ) {
-        barrier.srcQueueFamilyIndex = lastFamily;
-        barrier.dstQueueFamilyIndex = family;
-        return barrier;
-    }
-
-    // both halves of a queue family transfer have the same families and layouts
-    [[nodiscard]] static cvk::ImageBarrierInfo releaseHalf(
-        ImageState const& last,
-        ImageState const& first,
-        cvk::queue_family_index_t lastFamily,
-        cvk::queue_family_index_t family,
-        uint32_t mipLevel
-    );
-    [[nodiscard]] static cvk::ImageBarrierInfo acquireHalf(
-        ImageState const& last,
-        ImageState const& first,
-        cvk::queue_family_index_t lastFamily,
-        cvk::queue_family_index_t family,
-        uint32_t mipLevel
-    );
-    [[nodiscard]] static cvk::BufferBarrierInfo releaseHalf(
-        BufferState const& last,
-        cvk::queue_family_index_t lastFamily,
-        cvk::queue_family_index_t family
-    );
-    [[nodiscard]] static cvk::BufferBarrierInfo acquireHalf(
-        BufferState const& first,
-        cvk::queue_family_index_t lastFamily,
-        cvk::queue_family_index_t family
-    );
 
     cth::ref_wrapper<Core> _core;
     Config _config;
 
     std::deque<dev::FrameSlot> _frameSlots{};
 
-    std::mutex _statesMutex{}; ///< locks `_states`, `_imageQueues` and `_bufferQueues`
-
-    ResourceTracker _states{};
-
-    last_queue_map_t<image_mip_t> _imageQueues{};
-
-    last_queue_map_t<VkBuffer> _bufferQueues{};
+    dev::SubmittedStates _states{};
 
     cth::co::catching_scope _submissions{};
 

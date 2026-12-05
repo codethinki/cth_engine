@@ -5,6 +5,7 @@
 #include <volk.h>
 
 #include <cth/coro/tasks/executor_task.hpp>
+#include <cth/io/log.hpp>
 #include <cth/ptr/ref_wrapper.hpp>
 
 #include <cstddef>
@@ -119,22 +120,52 @@ namespace jvk::dev {
  * - the `Frame` of each frame uses them
  */
 struct FrameSlot {
+    /**
+     * creates the stage slots, one per stage of the config of the graph
+     * @details the graph connects the stage slots once all frame slots exist
+     * @pre `StageGraph::config()` and `StageGraph::firstFrameNumber()` are set
+     * @throws cvk::vk_result_exception result of a create of the semaphores or command buffers
+     */
+    FrameSlot(StageGraph& graph, size_t slot);
+
+    /**
+     * constructs the frame and its stages in the slot
+     * @details destroys the old frame and its stages first
+     * @pre the submissions of the old stages ended, the gpu finished them
+     */
+    void begin(uint64_t frameNumber);
+
     cth::ref_wrapper<StageGraph> graph;
     size_t slot;
 
     std::deque<StageSlot> stageSlots{}; ///< one per stage of the config
 
-    /** the stages of the current frame, constructed by `StageGraph::nextFrame()` */
+    /** the stages of the current frame, constructed by `begin()` */
     std::vector<Stage> stages{};
 
     /**
-     * the current frame of the slot, constructed by `StageGraph::nextFrame()`
+     * the current frame of the slot, constructed by `begin()`
      * @details `std::nullopt` -> the slot had no frame yet
      */
     std::optional<Frame> frameOpt = std::nullopt;
+
+    static constexpr void debug_check_ended(FrameSlot const&);
 };
 }
 
 namespace jvk {
 constexpr size_t Frame::slot() const { return _frameSlot->slot; }
+}
+
+namespace jvk::dev {
+constexpr void FrameSlot::debug_check_ended(FrameSlot const& frameSlot) {
+    for(auto const& stage : frameSlot.stages)
+        CTH_CRITICAL(
+            stage.status() == Stage::Status::UNSUBMITTED,
+            "every stage of the frame before must be submitted or skipped, got stage {} of "
+            "frame {}",
+            stage.id(),
+            stage.frameNumber()
+        ) {}
+}
 }

@@ -66,6 +66,67 @@ StageSlot::StageSlot(
         this->secondaries.emplace_back(graph.core(), queue.vk().familyIndex(), cvk::create);
 }
 
+cth::co::executor_task<void> StageSlot::awaitMarks(uint64_t frameNumber) const noexcept {
+    co_await previous->semaphore.submitted(frameNumber - 1);
+    for(auto const& wait : slotSubmit.waits)
+        co_await wait.semaphore->submitted(wait.value);
+    for(auto const& wait : extraWaits)
+        co_await wait.semaphore->submitted(wait.value);
+}
+
+void StageSlot::begin() {
+    auto& info = submitInfo;
+
+    // the values of this frame, then next(): the submission of the next frame of the slot reads
+    // them after the mark
+    // noexcept: without the skip info no skip submit marks the slot, the waiters would hang
+    [&]() noexcept { slotSubmit.skipInfo(info, extraWaits, extraBinaryWaits); }();
+    extraWaits.clear();
+    extraBinaryWaits.clear();
+    slotSubmit.next(graph->config().frameSlots);
+
+    // the submit or the skip comes after every use of the images: the ready point of a drop
+    for(auto const& image : presents)
+        info.signals.push_back(image.ready());
+}
+
+void StageSlot::presentBarriers() {
+    auto const family = queue->vk().familyIndex();
+    presentReleases.clear();
+
+    for(auto const& image : presents) {
+        auto const presentFamily = image.presenter().queue().vk().familyIndex();
+        if(presentFamily == family)
+            continue;
+        cvk::Image const& vkImage = image.image();
+        presentReleases.add(
+            vkImage.get(),
+            vkImage.aspectMask(),
+            PRESENT_STATE.release(PRESENT_STATE, family, presentFamily, 0)
+        );
+    }
+}
+
+std::pair<bool, bool> StageSlot::recordBarriers(cvk::Barrier const& prologueBarriers) {
+    // off the strand: the prologue and the epilogue belong to the submission of the slot
+    bool const withPrologue = !prologueBarriers.empty();
+    if(withPrologue) {
+        prologue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        prologueBarriers.execute(prologue);
+        prologue.end();
+    }
+
+    bool const withEpilogue = !epilogueBarriers.empty() || !presentReleases.empty();
+    if(withEpilogue) {
+        epilogue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        // two executes: two barriers of one image in one execute have no order
+        epilogueBarriers.execute(epilogue);
+        presentReleases.execute(epilogue);
+        epilogue.end();
+    }
+    return {withPrologue, withEpilogue};
+}
+
 cvk::HeapInheritance StageSlot::boundHeaps(Core const& core, Queue const& queue) {
     cvk::Core const& vk = core;
     auto const* familyPtr = vk.physicalDevice().queueFamily(queue.vk().familyIndex());
@@ -87,6 +148,11 @@ cvk::HeapInheritance StageSlot::boundHeaps(Core const& core, Queue const& queue)
 namespace jvk {
 Stage::Stage(dev::StageSlot& stageSlot, uint64_t frameNumber) : _stageSlot{stageSlot},
     _frameNumber{frameNumber} {}
+
+std::pair<dev::RetainedResources, Stasis::pos> Stage::takeRetained() {
+    std::scoped_lock const lock{_stageSlot->stasisMutex};
+    return {std::move(_retained), _stageSlot->stasis.end()};
+}
 
 scoped_submit Stage::begin() {
     debug_check_unsubmitted(*this);

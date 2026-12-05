@@ -1,5 +1,6 @@
 #include "jvk/graph/frame.hpp"
 
+#include "jvk/base/core.hpp"
 #include "jvk/graph/stage_graph.hpp"
 
 #include "cvk/data/img/image.hpp"
@@ -66,5 +67,27 @@ cth::co::executor_task<std::optional<SwapchainImage>> Frame::acquire(
 
     presentStage.present(std::move(image));
     co_return swapchainImage;
+}
+}
+
+namespace jvk::dev {
+FrameSlot::FrameSlot(StageGraph& graph, size_t slot) : graph{graph}, slot{slot} {
+    auto const& stages = graph.config().stages;
+    for(size_t stageId = 0; stageId < stages.size(); ++stageId)
+        stageSlots.emplace_back(
+            graph,
+            stageId,
+            slot,
+            graph.core().queue(stages[stageId].queueIdx),
+            stages[stageId].secondaries
+        );
+}
+
+void FrameSlot::begin(uint64_t frameNumber) {
+    frameOpt.reset();
+    stages.clear();
+    for(auto& stageSlot : stageSlots)
+        stages.emplace_back(stageSlot, frameNumber);
+    frameOpt.emplace(*this, frameNumber);
 }
 }

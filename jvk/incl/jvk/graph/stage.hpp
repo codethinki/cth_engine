@@ -14,6 +14,7 @@
 #include <volk.h>
 
 #include <cth/coro/counter_event.hpp>
+#include <cth/coro/tasks/executor_task.hpp>
 #include <cth/io/log.hpp>
 #include <cth/ptr/move_ptr.hpp>
 #include <cth/ptr/ref_wrapper.hpp>
@@ -103,6 +104,20 @@ struct RetainedResources {
     std::vector<VkBuffer> buffers{};
 };
 
+/** the state of an image at its present */
+constexpr ImageState PRESENT_STATE{
+    .layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    .scope = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+};
+
+/** the present as a use of the image, its state is `PRESENT_STATE` */
+constexpr ImageAccess PRESENT_ACCESS{
+    .layout = PRESENT_STATE.layout,
+    .stages = PRESENT_STATE.scope.stages,
+    .access = PRESENT_STATE.scope.access,
+    .mipLevels = 1,
+};
+
 // a constructor, no aggregate: `SlotSubmit::signal` and `SlotSubmit::cmdBuffers` refer to members,
 // the mutex does not move
 /**
@@ -130,6 +145,34 @@ struct StageSlot {
         Queue& queue,
         size_t secondaries
     );
+
+    /**
+     * awaits the marks of the waits of the frame
+     * @details the stage slot before, the waits of `StageSlot::slotSubmit`, `StageSlot::extraWaits`
+     */
+    // noexcept: a failed start of the task leaves the slot unmarked, the waiters would hang
+    [[nodiscard]] cth::co::executor_task<void> awaitMarks(uint64_t frameNumber) const noexcept;
+
+    /**
+     * begins the submission of a frame
+     * @details
+     * - `StageSlot::submitInfo`: the skip info, then the ready points of the presents
+     * - clears the extra waits, `StageSlot::slotSubmit` goes to the next frame of the slot
+     */
+    void begin();
+
+    /**
+     * sets `StageSlot::presentReleases`
+     * @details the release operations of the presents of another queue family than the presenter
+     */
+    void presentBarriers();
+
+    /**
+     * records the prologue and the epilogue
+     * @param prologueBarriers barriers of the first uses of the primary
+     * @return the prologue and the epilogue have barriers: an empty one stays out of the submit
+     */
+    [[nodiscard]] std::pair<bool, bool> recordBarriers(cvk::Barrier const& prologueBarriers);
 
     cth::ref_wrapper<StageGraph> graph;
 
@@ -473,6 +516,9 @@ public:
 private:
     // the graph sets the status of the submission, there is no other access without a public setter
     friend class StageGraph;
+
+    /** the retained resources and the end of `StageSlot::stasis`, under `StageSlot::stasisMutex` */
+    [[nodiscard]] std::pair<dev::RetainedResources, Stasis::pos> takeRetained();
 
     cth::ref_wrapper<dev::StageSlot> _stageSlot;
     uint64_t _frameNumber;
