@@ -447,9 +447,6 @@ void destroy(DeviceTable table, VkCommandPool vkPool, span<VkCommandBuffer const
 void BaseCmdBuffer::begin(VkCommandBufferBeginInfo const& info) {
     debug_check(*this);
     CTH_CRITICAL(recording(), "command buffer must not be recording") {}
-    // without an implicit reset the command buffer must be in the initial state
-    if(!pool().config().resetsBuffers())
-        check_valid(*this);
 
     auto const result = core().functions()->vkBeginCommandBuffer(get(), &info);
     CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to begin command buffer") {}
@@ -484,14 +481,6 @@ void BaseCmdBuffer::forget() { clearRecording(); }
 void BaseCmdBuffer::pool_deleter::operator()(VkCommandBuffer vkBuffer) const {
     _pool->remove();
     cvk::destroy(_pool->core().deviceTable(), _pool->get(), vkBuffer);
-}
-
-void BaseCmdBuffer::check_valid(BaseCmdBuffer const& cmdBuffer) {
-    CVK_STABLE_THROW(
-        cmdBuffer.invalid(),
-        "the command buffer is invalid, its end() failed, got {}",
-        cmdBuffer.get()
-    ) {}
 }
 
 void BaseCmdBuffer::debug_check_attachment_layout(VkImageLayout layout) {
@@ -568,7 +557,11 @@ void PrimaryCmdBuffer::execute(
 ) const {
     for(SecondaryCmdBuffer const& secondary : secondaries) {
         SecondaryCmdBuffer::debug_check_executable(secondary);
-        check_valid(secondary);
+        CVK_STABLE_THROW(
+            secondary.invalid(),
+            "a secondary is invalid, its end() failed, got {}",
+            secondary.get()
+        ) {}
     }
 
     std::vector const vkBuffers{
@@ -590,7 +583,7 @@ void PrimaryCmdBuffer::execute(SecondaryCmdBuffer const& secondary) const {
 VkCommandBufferSubmitInfo PrimaryCmdBuffer::submitInfo() const {
     debug_check(*this);
     CTH_CRITICAL(recording(), "command buffers must end their recording first") {}
-    check_valid(*this);
+    CVK_STABLE_THROW(invalid(), "the command buffer is invalid, its end() failed, got {}", get()) {}
 
     return VkCommandBufferSubmitInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,

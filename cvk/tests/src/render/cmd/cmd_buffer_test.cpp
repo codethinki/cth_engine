@@ -436,24 +436,6 @@ CVK_TEST(CmdBuffer, execute_of_an_invalid_secondary_throws) {
     primary.end();
 }
 
-CVK_TEST(CmdBuffer, begin_of_an_invalid_buffer_throws_without_buffer_resets) {
-    test::Context const context{};
-    auto config = pool_config(context.core);
-    config.flags = 0;
-    CmdPool const pool{context.core, config, create};
-    PrimaryCmdBuffer primary{pool, create};
-    primary.begin();
-    fail_end(context.core, primary);
-
-    EXPECT_THROW(primary.begin(), cvk_exception);
-    EXPECT_FALSE(primary.recording());
-
-    pool.reset();
-    primary.begin();
-    primary.end();
-    test::submit_and_wait(context, primary);
-}
-
 CVK_TEST(CmdBuffer, begin_with_buffer_resets_starts_clean) {
     test::Context const context{};
     CmdPool const pool{context.core, pool_config(context.core), create};

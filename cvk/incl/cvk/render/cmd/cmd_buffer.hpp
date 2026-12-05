@@ -421,7 +421,6 @@ protected:
      * @pre `created()`
      * @pre `!recording()`
      * @post `recording()`
-     * @throws cvk::cvk_exception reason: `invalid()` and no `CmdPoolConfig::resetsBuffers()`
      * @throws cvk::vk_result_exception result of `vkBeginCommandBuffer()`
      */
     void begin(VkCommandBufferBeginInfo const&);
@@ -494,12 +493,6 @@ public:
     BaseCmdBuffer& operator=(BaseCmdBuffer&& other) noexcept = default;
 
     static constexpr void debug_check(BaseCmdBuffer const&);
-
-    /**
-     * checks not `invalid()`
-     * @throws cvk::cvk_exception reason: `invalid()`
-     */
-    static void check_valid(BaseCmdBuffer const&);
 
     /**
      * checks `created()`, `recording()`
@@ -592,7 +585,6 @@ public:
      * @pre `created()`
      * @pre `!recording()`
      * @post `recording()`
-     * @throws cvk::cvk_exception reason: `invalid()` and no `CmdPoolConfig::resetsBuffers()`
      * @throws cvk::vk_result_exception result of `vkBeginCommandBuffer()`
      */
     void begin(VkCommandBufferUsageFlags usage = 0);
@@ -688,7 +680,6 @@ public:
      * @pre `!recording()`
      * @pre the heaps of `heaps` are created and bound in the primary at the execute
      * @post `recording()`
-     * @throws cvk::cvk_exception reason: `invalid()` and no `CmdPoolConfig::resetsBuffers()`
      * @throws cvk::vk_result_exception result of `vkBeginCommandBuffer()`
      */
     void begin(VkCommandBufferUsageFlags usage = 0, HeapInheritance const& heaps = {});
@@ -703,7 +694,6 @@ public:
      * @pre `AttachmentMapping::debug_check()` passes for the color formats
      * @pre the heaps of `heaps` are created and bound in the primary at the execute
      * @post `recording()`
-     * @throws cvk::cvk_exception reason: `invalid()` and no `CmdPoolConfig::resetsBuffers()`
      * @throws cvk::vk_result_exception result of `vkBeginCommandBuffer()`
      */
     void begin(
