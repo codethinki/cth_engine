@@ -10,6 +10,7 @@
 #include "cvk/utility/types.hpp"
 
 #include <volk.h>
+#include <vulkan/vk_enum_string_helper.h>
 
 #include <cth/io/log.hpp>
 
@@ -190,14 +191,8 @@ public:
 private:
     void forget();
 
-    /**
-     * @return `vkGetBufferDeviceAddress()`, `0` -> the usage has no `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`
-     */
     [[nodiscard]] VkDeviceAddress queryAddress() const;
 
-    /**
-     * @pre `memory() != nullptr`
-     */
     [[nodiscard]] constexpr Memory const& ownMemory() const;
 
     // declared before the memory: move assignment destroys the old buffer before its memory
@@ -215,6 +210,16 @@ public:
     BaseBuffer& operator=(BaseBuffer&& other) noexcept = default;
 
     static constexpr void debug_check(BaseBuffer const&);
+
+    /**
+     * checks `created()`, the usage of the config has every flag
+     */
+    static constexpr void debug_check_usage(BaseBuffer const&, VkBufferUsageFlags);
+
+    /**
+     * checks `created()`, the offset lies in the buffer
+     */
+    static constexpr void debug_check_offset(BaseBuffer const&, size_t offset);
 };
 }
 
@@ -245,16 +250,31 @@ constexpr Memory const& BaseBuffer::ownMemory() const {
 }
 
 constexpr device_ptr<std::byte> BaseBuffer::address() const {
-    debug_check(*this);
-    CTH_CRITICAL(
-        (_config.usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) == 0,
-        "the usage must have VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, got {}",
-        _config.usage
-    ) {}
+    debug_check_usage(*this, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
     return device_ptr<std::byte>{_address};
 }
 
 constexpr void BaseBuffer::debug_check(BaseBuffer const& buffer) {
     CTH_CRITICAL(!buffer.created(), "buffer must be created") {}
+}
+
+constexpr void BaseBuffer::debug_check_usage(BaseBuffer const& buffer, VkBufferUsageFlags usage) {
+    debug_check(buffer);
+    CTH_CRITICAL(
+        (buffer._config.usage & usage) != usage,
+        "buffer usage must have {}, got {}",
+        string_VkBufferUsageFlags(usage),
+        string_VkBufferUsageFlags(buffer._config.usage)
+    ) {}
+}
+
+constexpr void BaseBuffer::debug_check_offset(BaseBuffer const& buffer, size_t offset) {
+    debug_check(buffer);
+    CTH_CRITICAL(
+        offset >= buffer.size(),
+        "offset must lie in the buffer, got {} of {}",
+        offset,
+        buffer.size()
+    ) {}
 }
 }

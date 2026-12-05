@@ -1,14 +1,11 @@
 #pragma once
-#include "descriptor.hpp"
+#include "base_heap.hpp"
 #include "descriptor_span.hpp"
 #include "image_descriptor.hpp"
 
-#include "cvk/data/buffer/base_buffer.hpp"
 #include "cvk/utility/constants.hpp"
 
 #include <volk.h>
-
-#include <cth/io/log.hpp>
 
 #include <concepts>
 #include <cstddef>
@@ -21,12 +18,10 @@ class Core;
 /**
  * descriptor heap of the resources
  * @details
- * - owns a buffer with the memory and the layout of the descriptors
  * - one `DescriptorSpan` per descriptor type, the caller places the descriptors by index
- * - the reserved range of the driver lies at the end
  * @see `BaseCmdBuffer::bind()`
  */
-class ResourceHeap {
+class ResourceHeap : public BaseHeap {
 public:
     /**
      * descriptors per type
@@ -49,11 +44,6 @@ public:
     explicit ResourceHeap(Core const&, Config const&, create_t);
 
     /**
-     * @note calls `optDestroy()`
-     */
-    ~ResourceHeap() { optDestroy(); }
-
-    /**
      * creates the heap buffer and its layout
      * @details layout: the sampled images, the storage images, the input attachments, the reserved range
      * @details stride: `imageDescriptorSize` aligned to `imageDescriptorAlignment`
@@ -66,21 +56,6 @@ public:
      * @throws cvk::vk_result_exception result of `vmaCreateBuffer()`
      */
     void create();
-
-    /**
-     * destroys the heap buffer and forgets
-     * @pre `created()`
-     * @pre the gpu does not use the heap
-     */
-    void destroy();
-
-    /**
-     * if `created()` -> calls `destroy()`
-     */
-    void optDestroy() {
-        if(created())
-            destroy();
-    }
 
     /**
      * encodes the descriptor into sampled image `idx`, then flushes its cell
@@ -160,38 +135,16 @@ public:
      */
     [[nodiscard]] constexpr DescriptorSpan<InputAttachmentDescriptor> inputAttachments();
 
-    /**
-     * @return the whole heap with its reserved range
-     * @pre `created()`
-     */
-    [[nodiscard]] VkBindHeapInfoEXT bindInfo() const;
-
-    [[nodiscard]] constexpr bool created() const { return _buffer.created(); }
-    [[nodiscard]] constexpr Core const& core() const { return _buffer.core(); }
     [[nodiscard]] constexpr Config const& config() const { return _config; }
 
 private:
-    /**
-     * @return byte offset of the first descriptor of the type
-     */
     template<descriptor_of<ResourceHeap> Descriptor>
     [[nodiscard]] constexpr size_t offset() const;
 
-    void forget();
+    template<descriptor_of<ResourceHeap> Descriptor>
+    void write(uint32_t idx, VkDescriptorType, Descriptor const&);
 
-    BaseBuffer _buffer;
     Config _config;
-    size_t _stride = 0;
-    size_t _reservedOffset = 0;
-    size_t _reservedSize = 0;
-
-public:
-    ResourceHeap(ResourceHeap const& other) = delete;
-    ResourceHeap(ResourceHeap&& other) noexcept = default;
-    ResourceHeap& operator=(ResourceHeap const& other) = delete;
-    ResourceHeap& operator=(ResourceHeap&& other) noexcept = default;
-
-    static constexpr void debug_check(ResourceHeap const&);
 };
 }
 
@@ -201,8 +154,7 @@ constexpr VkDescriptorSetAndBindingMappingEXT ResourceHeap::mapping(
     uint32_t set,
     uint32_t binding
 ) const {
-    debug_check(*this);
-    return dev::heap_mapping<Descriptor>(set, binding, offset<Descriptor>(), _stride);
+    return BaseHeap::mapping<Descriptor>(set, binding, offset<Descriptor>());
 }
 
 template<descriptor_of<ResourceHeap> Descriptor>
@@ -211,15 +163,7 @@ constexpr VkDescriptorSetAndBindingMappingEXT ResourceHeap::pushMapping(
     uint32_t binding,
     uint32_t pushOffset
 ) const {
-    debug_check(*this);
-    dev::debug_check_push_offset(core(), pushOffset);
-    return dev::heap_push_mapping<Descriptor>(
-        set,
-        binding,
-        offset<Descriptor>(),
-        _stride,
-        pushOffset
-    );
+    return BaseHeap::pushMapping<Descriptor>(set, binding, pushOffset, offset<Descriptor>());
 }
 
 constexpr DescriptorSpan<SampledImageDescriptor> ResourceHeap::sampledImages() {
@@ -242,12 +186,8 @@ constexpr size_t ResourceHeap::offset() const {
     if constexpr(std::same_as<Descriptor, SampledImageDescriptor>)
         return 0;
     else if constexpr(std::same_as<Descriptor, StorageImageDescriptor>)
-        return size_t{_config.sampledImages} * _stride;
+        return size_t{_config.sampledImages} * stride();
     else
-        return (size_t{_config.sampledImages} + _config.storageImages) * _stride;
-}
-
-constexpr void ResourceHeap::debug_check(ResourceHeap const& heap) {
-    CTH_CRITICAL(!heap.created(), "resource heap must be created") {}
+        return (size_t{_config.sampledImages} + _config.storageImages) * stride();
 }
 }

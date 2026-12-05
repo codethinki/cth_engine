@@ -85,6 +85,11 @@ public:
         VkExternalFenceHandleTypeFlagBits
     ) const;
 
+    /**
+     * @return rank of the type for `pick_physical_device()`, lower is better
+     */
+    [[nodiscard]] static constexpr uint32_t typeRank(VkPhysicalDeviceType);
+
     [[nodiscard]] constexpr VkPhysicalDevice get() const { return _handle.get(); }
     [[nodiscard]] constexpr std::span<std::string const> extensions() const { return _extensions; }
     [[nodiscard]] constexpr DeviceFeatures const& features() const { return _features; }
@@ -114,13 +119,21 @@ public:
     }
 
 private:
+    [[nodiscard]] std::vector<QueueFamily> queryQueueFamilies(
+        std::span<cth::ref_wrapper<Surface const> const> surfaces
+    ) const;
+
+    void queryProperties();
+
+    [[nodiscard]] static VkSampleCountFlagBits evalMaxSampleCount(VkPhysicalDeviceLimits const&);
+
     move_ptr<VkPhysicalDevice_T> _handle;
     std::vector<std::string> _extensions;
     DeviceFeatures _features;
     VkPhysicalDeviceProperties _properties;
     VkPhysicalDeviceDescriptorHeapPropertiesEXT _descriptorHeapProperties;
     device_uuid_t _uuid;
-    VkPhysicalDeviceMemoryProperties _memoryProperties;
+    VkPhysicalDeviceMemoryProperties _memoryProperties{};
     VkSampleCountFlagBits _maxSampleCount;
     std::vector<QueueFamily> _queueFamilies;
 
@@ -131,6 +144,11 @@ public:
     PhysicalDevice& operator=(PhysicalDevice&& other) noexcept = default;
 
     static constexpr void debug_check(PhysicalDevice const&);
+
+    /**
+     * checks that the device has the queue family
+     */
+    static constexpr void debug_check_family_index(PhysicalDevice const&, queue_family_index_t);
 };
 
 /**
@@ -167,7 +185,7 @@ struct PhysicalDevicePick {
  * @param surfaces a family presents only if it presents to every surface
  * @param extensions to require, besides the extensions of the features
  * @param uuidOpt `std::nullopt` -> every device counts, set -> only the device with this uuid counts
- * @details best: the lowest `dev::device_type_rank()`, ties go to the first in enumeration order
+ * @details best: the lowest `PhysicalDevice::typeRank()`, ties go to the first in enumeration order
  * @details a present queue -> requires `constants::OS_FENCE_FEATURES` of `constants::OS_FENCE_HANDLE_TYPE`
  *  for the present fences
  * @return `std::nullopt` -> no device meets the requirements
@@ -206,11 +224,8 @@ struct PhysicalDevicePick {
 }
 }
 
-namespace cvk::dev {
-/**
- * @return rank of the device type for the pick, 0 is the best: discrete, integrated, virtual, cpu, other
- */
-[[nodiscard]] constexpr uint32_t device_type_rank(VkPhysicalDeviceType type) {
+namespace cvk {
+constexpr uint32_t PhysicalDevice::typeRank(VkPhysicalDeviceType type) {
     switch(type) {
         case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 0;
         case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 1;
@@ -219,10 +234,20 @@ namespace cvk::dev {
         default: return 4;
     }
 }
-}
 
-namespace cvk {
 constexpr void PhysicalDevice::debug_check(PhysicalDevice const& device) {
     CTH_CRITICAL(device.get() == VK_NULL_HANDLE, "physical device must not be moved from") {}
+}
+
+constexpr void PhysicalDevice::debug_check_family_index(
+    PhysicalDevice const& device,
+    queue_family_index_t familyIdx
+) {
+    CTH_CRITICAL(
+        familyIdx >= device._queueFamilies.size(),
+        "queue family index must be less than the family count {}, got {}",
+        device._queueFamilies.size(),
+        familyIdx
+    ) {}
 }
 }

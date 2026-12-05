@@ -1,16 +1,12 @@
 #pragma once
-#include "descriptor.hpp"
+#include "base_heap.hpp"
 #include "descriptor_span.hpp"
 
-#include "cvk/data/buffer/base_buffer.hpp"
 #include "cvk/data/img/sampler_config.hpp"
 #include "cvk/utility/constants.hpp"
 
 #include <volk.h>
 
-#include <cth/io/log.hpp>
-
-#include <cstddef>
 #include <cstdint>
 
 
@@ -20,12 +16,10 @@ class Core;
 /**
  * descriptor heap of the samplers
  * @details
- * - owns a buffer with the memory and the layout of the descriptors
  * - one `DescriptorSpan`, the caller places the descriptors by index
- * - the reserved range of the driver lies at the end
  * @see `BaseCmdBuffer::bind()`
  */
-class SamplerHeap {
+class SamplerHeap : public BaseHeap {
 public:
     /**
      * descriptors per type
@@ -46,11 +40,6 @@ public:
     explicit SamplerHeap(Core const&, Config const&, create_t);
 
     /**
-     * @note calls `optDestroy()`
-     */
-    ~SamplerHeap() { optDestroy(); }
-
-    /**
      * creates the heap buffer and its layout
      * @details layout: the samplers, the reserved range
      * @details stride: `samplerDescriptorSize` aligned to `samplerDescriptorAlignment`
@@ -63,21 +52,6 @@ public:
      * @throws cvk::vk_result_exception result of `vmaCreateBuffer()`
      */
     void create();
-
-    /**
-     * destroys the heap buffer and forgets
-     * @pre `created()`
-     * @pre the gpu does not use the heap
-     */
-    void destroy();
-
-    /**
-     * if `created()` -> calls `destroy()`
-     */
-    void optDestroy() {
-        if(created())
-            destroy();
-    }
 
     /**
      * encodes the sampler into sampler `idx`, then flushes its cell
@@ -131,32 +105,10 @@ public:
      */
     [[nodiscard]] constexpr DescriptorSpan<SamplerConfig> samplers();
 
-    /**
-     * @return the whole heap with its reserved range
-     * @pre `created()`
-     */
-    [[nodiscard]] VkBindHeapInfoEXT bindInfo() const;
-
-    [[nodiscard]] constexpr bool created() const { return _buffer.created(); }
-    [[nodiscard]] constexpr Core const& core() const { return _buffer.core(); }
     [[nodiscard]] constexpr Config const& config() const { return _config; }
 
 private:
-    void forget();
-
-    BaseBuffer _buffer;
     Config _config;
-    size_t _stride = 0;
-    size_t _reservedOffset = 0;
-    size_t _reservedSize = 0;
-
-public:
-    SamplerHeap(SamplerHeap const& other) = delete;
-    SamplerHeap(SamplerHeap&& other) noexcept = default;
-    SamplerHeap& operator=(SamplerHeap const& other) = delete;
-    SamplerHeap& operator=(SamplerHeap&& other) noexcept = default;
-
-    static constexpr void debug_check(SamplerHeap const&);
 };
 }
 
@@ -166,8 +118,7 @@ constexpr VkDescriptorSetAndBindingMappingEXT SamplerHeap::mapping(
     uint32_t set,
     uint32_t binding
 ) const {
-    debug_check(*this);
-    return dev::heap_mapping<Descriptor>(set, binding, 0, _stride);
+    return BaseHeap::mapping<Descriptor>(set, binding, 0);
 }
 
 template<descriptor_of<SamplerHeap> Descriptor>
@@ -176,17 +127,11 @@ constexpr VkDescriptorSetAndBindingMappingEXT SamplerHeap::pushMapping(
     uint32_t binding,
     uint32_t pushOffset
 ) const {
-    debug_check(*this);
-    dev::debug_check_push_offset(core(), pushOffset);
-    return dev::heap_push_mapping<Descriptor>(set, binding, 0, _stride, pushOffset);
+    return BaseHeap::pushMapping<Descriptor>(set, binding, pushOffset, 0);
 }
 
 constexpr DescriptorSpan<SamplerConfig> SamplerHeap::samplers() {
     debug_check(*this);
     return DescriptorSpan<SamplerConfig>{*this};
-}
-
-constexpr void SamplerHeap::debug_check(SamplerHeap const& heap) {
-    CTH_CRITICAL(!heap.created(), "sampler heap must be created") {}
 }
 }

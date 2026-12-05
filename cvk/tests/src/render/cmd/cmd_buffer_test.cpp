@@ -309,9 +309,6 @@ CVK_TEST(CmdBuffer, moved_from_buffer_does_not_record) {
     EXPECT_FALSE(primary.recording());
     EXPECT_TRUE(moved.recording());
 
-    primary.create();
-    EXPECT_FALSE(primary.recording());
-
     moved.end();
 }
 

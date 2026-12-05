@@ -8,7 +8,7 @@
         "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed"
       },
       "environment": {
-        "VCPKG_BINARY_SOURCES": "clear;nuget,GitHub,readwrite"
+        "VCPKG_BINARY_SOURCES": "clear;files,${sourceDir}/.vcpkg_cache,readwrite"
       }
     },
     {
@@ -16,7 +16,10 @@
       "hidden": true,
       "environment": {
         "BUILDCACHE_DIR": "${sourceDir}/.buildcache",
+        "BUILDCACHE_DIRECT_MODE": "true",
         "BUILDCACHE_ACCURACY": "SLOPPY",
+        "BUILDCACHE_COMPRESS_FORMAT": "ZSTD",
+        "BUILDCACHE_MAX_LOCAL_ENTRY_SIZE": "1073741824",
         "BUILDCACHE_MAX_CACHE_SIZE": "524288000"
       }
     },

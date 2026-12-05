@@ -10,16 +10,16 @@
 
 namespace cvk {
 CVK_TEST(DeviceFeatures, default_is_false) {
-    static_assert(std::ranges::none_of(dev::to_bits(DeviceFeatures{}), std::identity{}));
+    static_assert(std::ranges::none_of(DeviceFeatures{}.bits(), std::identity{}));
 }
 
 CVK_TEST(DeviceFeatures, bits_follow_the_field_order) {
-    static_assert(dev::to_bits(DeviceFeatures{.robustBufferAccess = true})[0]);
+    static_assert(DeviceFeatures{.robustBufferAccess = true}.bits()[0]);
     static_assert(
-        dev::to_bits(DeviceFeatures{.descriptorHeapCaptureReplay = true})[dev::FEATURE_COUNT - 1]
+        DeviceFeatures{.descriptorHeapCaptureReplay = true}.bits()[dev::FEATURE_COUNT - 1]
     );
     static_assert(
-        dev::to_features(dev::to_bits(constants::BASE_DEVICE_FEATURES))
+        DeviceFeatures::FromBits(constants::BASE_DEVICE_FEATURES.bits())
         == constants::BASE_DEVICE_FEATURES
     );
 }

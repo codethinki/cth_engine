@@ -9,6 +9,7 @@
 #include "cvk/utility/types.hpp"
 
 #include <volk.h>
+#include <vulkan/vk_enum_string_helper.h>
 
 #include <cth/io/log.hpp>
 
@@ -171,6 +172,14 @@ public:
     [[nodiscard]] constexpr uint32_t arrayLayers() const { return _config.arrayLayers; }
 
     /**
+     * @return `count`, `VK_REMAINING_MIP_LEVELS` -> the mip levels from `firstMipLevel` to the last
+     * @pre the mip range lies in the image
+     */
+    [[nodiscard]] constexpr uint32_t mipCount(uint32_t firstMipLevel, uint32_t count) const {
+        return count == VK_REMAINING_MIP_LEVELS ? mipLevels() - firstMipLevel : count;
+    }
+
+    /**
      * @return `nullptr` -> the image does not own its memory
      */
     [[nodiscard]] constexpr Memory const* memory() const {
@@ -178,15 +187,21 @@ public:
     }
 
 private:
-    /**
-     * @return region of the whole mip level at the buffer offset
-     */
     [[nodiscard]] VkBufferImageCopy2 bufferCopy(
         BaseCmdBuffer const&,
         BaseBuffer const& buffer,
         size_t bufferOffset,
         uint32_t mipLevel
     ) const;
+
+    [[nodiscard]] constexpr VkImageSubresourceLayers subresourceLayers(uint32_t mipLevel) const {
+        return VkImageSubresourceLayers{
+            .aspectMask = aspectMask(),
+            .mipLevel = mipLevel,
+            .baseArrayLayer = 0,
+            .layerCount = arrayLayers(),
+        };
+    }
 
     void forget();
 
@@ -203,6 +218,23 @@ public:
     Image& operator=(Image&& other) noexcept = default;
 
     static constexpr void debug_check(Image const&);
+
+    /**
+     * checks `created()`, the usage of the config has every flag
+     */
+    static constexpr void debug_check_usage(Image const&, VkImageUsageFlags);
+
+    /**
+     * checks `created()`, the range has a mip level and lies in the image
+     * @details `count` `VK_REMAINING_MIP_LEVELS` -> to the last mip level
+     */
+    static constexpr void debug_check_mip_range(Image const&, uint32_t first, uint32_t count);
+
+    /**
+     * checks `created()`, the range has a layer and lies in the image
+     * @details `count` `VK_REMAINING_ARRAY_LAYERS` -> to the last layer
+     */
+    static constexpr void debug_check_layer_range(Image const&, uint32_t first, uint32_t count);
 };
 
 /**
@@ -250,5 +282,39 @@ struct Image::State {
 namespace cvk {
 constexpr void Image::debug_check(Image const& image) {
     CTH_CRITICAL(!image.created(), "image must be created") {}
+}
+
+constexpr void Image::debug_check_usage(Image const& image, VkImageUsageFlags usage) {
+    debug_check(image);
+    CTH_CRITICAL(
+        (image._config.usage & usage) != usage,
+        "image usage must have {}, got {}",
+        string_VkImageUsageFlags(usage),
+        string_VkImageUsageFlags(image._config.usage)
+    ) {}
+}
+
+constexpr void Image::debug_check_mip_range(Image const& image, uint32_t first, uint32_t count) {
+    debug_check(image);
+    CTH_CRITICAL(
+        first >= image.mipLevels() || count == 0
+        || image.mipCount(first, count) > image.mipLevels() - first,
+        "mip levels must be > 0 and lie in the image, got {} from {} of {}",
+        count,
+        first,
+        image.mipLevels()
+    ) {}
+}
+
+constexpr void Image::debug_check_layer_range(Image const& image, uint32_t first, uint32_t count) {
+    debug_check(image);
+    CTH_CRITICAL(
+        first >= image.arrayLayers() || count == 0
+        || (count != VK_REMAINING_ARRAY_LAYERS && count > image.arrayLayers() - first),
+        "array layers must be > 0 and lie in the image, got {} from {} of {}",
+        count,
+        first,
+        image.arrayLayers()
+    ) {}
 }
 }

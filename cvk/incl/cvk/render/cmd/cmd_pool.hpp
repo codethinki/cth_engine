@@ -144,6 +144,11 @@ public:
     CmdPool& operator=(CmdPool&& other) noexcept = default;
 
     static constexpr void debug_check(CmdPool const&);
+
+    /**
+     * checks `created()`, `unused()`
+     */
+    static constexpr void debug_check_unused(CmdPool const&);
 };
 }
 
@@ -161,5 +166,14 @@ struct CmdPool::State {
 namespace cvk {
 constexpr void CmdPool::debug_check(CmdPool const& pool) {
     CTH_CRITICAL(!pool.created(), "command pool must be created") {}
+}
+
+constexpr void CmdPool::debug_check_unused(CmdPool const& pool) {
+    debug_check(pool);
+    CTH_CRITICAL(
+        !pool.unused(),
+        "command buffers of the pool must be destroyed first, got {}",
+        pool._buffers
+    ) {}
 }
 }

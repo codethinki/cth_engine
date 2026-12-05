@@ -17,21 +17,6 @@ namespace cvk {
 using std::span;
 using std::vector;
 
-namespace {
-    /**
-     * @return the uuid as hex in the 8-4-4-4-12 form
-     */
-    [[nodiscard]] std::string uuid_string(device_uuid_t const& uuid) {
-        std::string result{};
-        for(auto const [index, byte] : std::views::enumerate(uuid)) {
-            if(index == 4 || index == 6 || index == 8 || index == 10)
-                result += '-';
-            result += std::format("{:02x}", byte);
-        }
-        return result;
-    }
-}
-
 Core::Core(Instance const& instance) : _instance{instance} {}
 
 Core::Core(
@@ -163,6 +148,16 @@ Allocator const& Core::allocator() const {
 
 Queue const& Core::queue(size_t queueIdx) const { return device().queues()[queueIndex(queueIdx)]; }
 
+std::string Core::uuidString(device_uuid_t const& uuid) {
+    std::string result{};
+    for(auto const [index, byte] : std::views::enumerate(uuid)) {
+        if(index == 4 || index == 6 || index == 8 || index == 10)
+            result += '-';
+        result += std::format("{:02x}", byte);
+    }
+    return result;
+}
+
 void Core::forget() {
     _queueIndices.clear();
     _allocatorPtr = nullptr;
@@ -210,7 +205,7 @@ auto Core::pickPhysicalDevice(
         CVK_STABLE_THROW(
             !pick && config.device.has_value(),
             "physical device {} is missing or does not support the queues",
-            uuid_string(*config.device)
+            uuidString(*config.device)
         ) {}
         CVK_STABLE_THROW(!pick, "no physical device supports the queues") {}
         return *std::move(pick);
@@ -228,7 +223,7 @@ auto Core::pickPhysicalDevice(
     CVK_STABLE_THROW(
         config.device.has_value(),
         "physical device {} is missing or does not support any queue set",
-        uuid_string(*config.device)
+        uuidString(*config.device)
     ) {}
     CVK_STABLE_THROW(true, "no physical device supports any queue set") {}
     std::unreachable();

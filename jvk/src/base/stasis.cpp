@@ -14,33 +14,18 @@
 
 
 namespace jvk {
-namespace {
-    /**
-     * @return number of the handles before the position, the first `cleared` are destroyed
-     */
-    [[nodiscard]] constexpr size_t count_before(size_t position, size_t cleared, size_t size) {
-        CTH_CRITICAL(
-            position > cleared + size,
-            "the position must come from end(), got {} > {}",
-            position,
-            cleared + size
-        ) {}
-        return position > cleared ? position - cleared : 0;
-    }
-}
-
 Stasis::Stasis(cvk::Core const& core) : Stasis{core.deviceTable(), core.allocator().get()} {}
 
 Stasis::Stasis(cvk::DeviceTable table, VmaAllocator vmaAllocator) : _table{table},
     _vmaAllocator{vmaAllocator} {}
 
 void Stasis::clear(pos const& position) {
-    auto const pooled = count_before(
+    auto const pooled = countBefore(
         position.pooledHandles,
         _clearedPooledHandles,
         _pooledHandles.size()
     );
-    auto const handles = count_before(position.handles, _clearedHandles, _handles.size());
+    auto const handles = countBefore(position.handles, _clearedHandles, _handles.size());
 
     for(auto const& pooledHandle : _pooledHandles | std::views::take(pooled))
         std::visit(
@@ -72,6 +57,16 @@ void Stasis::clear(pos const& position) {
         );
     _handles.erase(_handles.begin(), _handles.begin() + static_cast<ptrdiff_t>(handles));
     _clearedHandles += handles;
+}
+
+size_t Stasis::countBefore(size_t position, size_t cleared, size_t size) {
+    CTH_CRITICAL(
+        position > cleared + size,
+        "the position must come from end(), got {} > {}",
+        position,
+        cleared + size
+    ) {}
+    return position > cleared ? position - cleared : 0;
 }
 
 Stasis& Stasis::operator=(Stasis&& other) noexcept {

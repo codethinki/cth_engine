@@ -8,8 +8,8 @@ std::vector<std::string_view> DeviceFeatures::missing(DeviceFeatures const& requ
     //IMPLEMENT C++26 reflection gives the names, boost-pfr goes
     static constexpr auto NAMES = boost::pfr::names_as_array<DeviceFeatures>();
 
-    auto const available = dev::to_bits(*this);
-    auto const needed = dev::to_bits(required);
+    auto const available = bits();
+    auto const needed = required.bits();
 
     std::vector<std::string_view> names{};
     for(size_t i = 0; i < dev::FEATURE_COUNT; ++i)

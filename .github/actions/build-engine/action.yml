@@ -11,9 +11,18 @@ inputs:
 runs:
   using: "composite"
   steps:
-    # --- 1. setup vcpkg cache ---
-    - name: setup vcpkg
-      uses: ./.github/actions/setup-vcpkg-cache
+    # --- 1. restore vcpkg cache ---
+    # - per preset: parallel jobs cannot save the same key
+    # - vcpkg comes from the runner image: a new image can change the hashes, then vcpkg builds the packages once
+    - name: Restore vcpkg cache
+      id: vcpkg
+      uses: ./.github/actions/restore-cache
+      with:
+        path: .vcpkg_cache
+        key: vcpkg-${{ inputs.cache_prefix }}-${{ inputs.preset }}-${{ github.run_id }}
+        restore-keys: vcpkg-${{ inputs.cache_prefix }}-${{ inputs.preset }}-
+        global-tag: vcpkg-${{ inputs.cache_prefix }}-${{ inputs.preset }}
+        gh-token: ${{ github.token }}
 
     # --- 2. configure ---
     - name: Configure CMake
@@ -22,7 +31,17 @@ runs:
         [ -f ci/CMakeUserPresets.json ] && cp ci/CMakeUserPresets.json CMakeUserPresets.json
         cmake --preset ${{ inputs.preset }}
 
-    # --- 3. restore BuildCache ---
+    # --- 3. save vcpkg cache ---
+    - name: Save vcpkg cache
+      if: always()
+      uses: ./.github/actions/save-cache
+      with:
+        path: .vcpkg_cache
+        key: ${{ steps.vcpkg.outputs.primary-key }}
+        global-tag: vcpkg-${{ inputs.cache_prefix }}-${{ inputs.preset }}
+        gh-token: ${{ github.token }}
+
+    # --- 4. restore BuildCache ---
     - name: Restore BuildCache
       id: buildcache
       uses: ./.github/actions/restore-cache
@@ -33,12 +52,12 @@ runs:
         global-tag: buildcache-${{ inputs.cache_prefix }}-${{ inputs.preset }}
         gh-token: ${{ github.token }}
 
-    # --- 4. build ---
+    # --- 5. build ---
     - name: Build
       shell: bash
       run: cmake --build --preset ${{ inputs.preset }}
 
-    # --- 5. save BuildCache ---
+    # --- 6. save BuildCache ---
     - name: Save BuildCache
       if: always()
       uses: ./.github/actions/save-cache

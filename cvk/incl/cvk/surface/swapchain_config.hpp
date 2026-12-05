@@ -3,9 +3,6 @@
 
 #include <volk.h>
 
-#include <cth/io/log.hpp>
-
-#include <algorithm>
 #include <vector>
 
 
@@ -70,9 +67,7 @@ struct SwapchainConfig {
             .imageExtent = extent,
             .imageArrayLayers = 1,
             .imageUsage = usage,
-            .imageSharingMode = queueFamilies.size() >= 2
-            ? VK_SHARING_MODE_CONCURRENT
-            : VK_SHARING_MODE_EXCLUSIVE,
+            .imageSharingMode = sharing_mode(queueFamilies),
             .queueFamilyIndexCount = static_cast<uint32_t>(queueFamilies.size()),
             .pQueueFamilyIndices = queueFamilies.data(),
             .preTransform = transform,
@@ -89,13 +84,6 @@ struct SwapchainConfig {
 
 namespace cvk {
 constexpr void SwapchainConfig::debug_check(SwapchainConfig const& config) {
-    CTH_CRITICAL(config.usage == 0, "usage must not be 0") {}
-
-    auto families = config.queueFamilies;
-    std::ranges::sort(families);
-    CTH_CRITICAL(
-        std::ranges::adjacent_find(families) != families.end(),
-        "queue families must be unique"
-    ) {}
+    dev::debug_check_resource_config(config.usage, config.queueFamilies);
 }
 }

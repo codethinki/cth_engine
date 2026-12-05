@@ -19,155 +19,26 @@ using std::span;
 using std::string;
 using std::vector;
 
-namespace {
-    [[nodiscard]] vector<string> query_extensions(vk_not_null<VkPhysicalDevice> vkDevice) {
-        auto const properties = dev::enumerate(
-            "device extensions",
-            vkEnumerateDeviceExtensionProperties,
-            vkDevice.get(),
-            nullptr
-        );
-
-        return {
-            std::from_range,
-            properties | std::views::transform(
-                [](VkExtensionProperties const& extension) {
-                    return string{extension.extensionName};
-                }
-            )
-        };
-    }
-
-    struct queried_properties {
-        VkPhysicalDeviceProperties properties;
-        VkPhysicalDeviceDescriptorHeapPropertiesEXT descriptorHeapProperties;
-        device_uuid_t uuid;
-    };
-
-    /**
-     * @param extensions of the device, the query includes the descriptor heap properties only with its extension
-     */
-    [[nodiscard]] queried_properties query_properties(
-        vk_not_null<VkPhysicalDevice> vkDevice,
-        span<string const> extensions
-    ) {
-        VkPhysicalDeviceDescriptorHeapPropertiesEXT heapProperties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT,
-            .pNext = nullptr,
-        };
-        bool const heaps = std::ranges::contains(
-            extensions,
-            std::string_view{VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME}
-        );
-
-        VkPhysicalDeviceIDProperties idProperties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
-            .pNext = heaps ? &heapProperties : nullptr,
-        };
-        VkPhysicalDeviceProperties2 properties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &idProperties,
-        };
-        vkGetPhysicalDeviceProperties2(vkDevice.get(), &properties);
-
-        heapProperties.pNext = nullptr;
-        queried_properties result{
-            .properties = properties.properties,
-            .descriptorHeapProperties = heapProperties,
-            .uuid = {},
-        };
-        std::ranges::copy(idProperties.deviceUUID, result.uuid.begin());
-        return result;
-    }
-
-    [[nodiscard]] VkPhysicalDeviceMemoryProperties query_memory_properties(
-        vk_not_null<VkPhysicalDevice> vkDevice
-    ) {
-        VkPhysicalDeviceMemoryProperties properties{};
-        vkGetPhysicalDeviceMemoryProperties(vkDevice.get(), &properties);
-        return properties;
-    }
-
-    /**
-     * @param surfaces a family presents only if it presents to every surface, empty -> no present support
-     */
-    [[nodiscard]] vector<QueueFamily> query_queue_families(
-        span<cth::ref_wrapper<Surface const> const> surfaces,
-        vk_not_null<VkPhysicalDevice> vkDevice
-    ) {
-        auto const familyProperties = dev::enumerate(
-            "queue families",
-            vkGetPhysicalDeviceQueueFamilyProperties,
-            vkDevice.get()
-        );
-
-        vector<QueueFamily> queueFamilies{};
-        queueFamilies.reserve(familyProperties.size());
-
-        for(uint32_t i = 0; i < familyProperties.size(); i++) {
-            bool presentSupport = !surfaces.empty();
-
-            for(Surface const& surface : surfaces) {
-                VkBool32 support = VK_FALSE;
-                auto const result = vkGetPhysicalDeviceSurfaceSupportKHR(
-                    vkDevice.get(),
-                    i,
-                    surface.get(),
-                    &support
-                );
-                CVK_RESULT_STABLE_THROW(
-                    result != VK_SUCCESS,
-                    result,
-                    "device-surface support query failed"
-                ) {}
-
-                presentSupport = presentSupport && support == VK_TRUE;
-            }
-
-            queueFamilies.push_back(QueueFamily::Vk(i, familyProperties[i], presentSupport));
-        }
-
-        return queueFamilies;
-    }
-
-    [[nodiscard]] VkSampleCountFlagBits max_sample_count(
-        VkPhysicalDeviceProperties const& properties
-    ) {
-        VkSampleCountFlags const supportedSamples = properties.limits.framebufferColorSampleCounts
-            & properties.limits.framebufferDepthSampleCounts;
-
-        constexpr std::array sampleFlagBits = {
-            VK_SAMPLE_COUNT_64_BIT,
-            VK_SAMPLE_COUNT_32_BIT,
-            VK_SAMPLE_COUNT_16_BIT,
-            VK_SAMPLE_COUNT_8_BIT,
-            VK_SAMPLE_COUNT_4_BIT,
-            VK_SAMPLE_COUNT_2_BIT,
-            VK_SAMPLE_COUNT_1_BIT
-        };
-
-        for(auto const sampleFlagBit : sampleFlagBits)
-            if(supportedSamples & sampleFlagBit)
-                return sampleFlagBit;
-
-        CTH_CRITICAL(true, "invalid state, sample count not supported") {}
-        return VK_SAMPLE_COUNT_1_BIT;
-    }
-}
-
 PhysicalDevice::PhysicalDevice(
     vk_not_null<VkPhysicalDevice> vkDevice,
     span<cth::ref_wrapper<Surface const> const> surfaces
 ) : _handle{vkDevice.get()},
-    _extensions{query_extensions(vkDevice)},
-    _features{dev::query_features(vkDevice, _extensions)},
-    _memoryProperties{query_memory_properties(vkDevice)},
-    _queueFamilies{query_queue_families(surfaces, vkDevice)} {
-    auto const [properties, heapProperties, uuid] = query_properties(vkDevice, _extensions);
-    _properties = properties;
-    _descriptorHeapProperties = heapProperties;
-    _uuid = uuid;
-    _maxSampleCount = max_sample_count(_properties);
+    _extensions{
+        dev::names(
+            dev::enumerate(
+                "device extensions",
+                vkEnumerateDeviceExtensionProperties,
+                vkDevice.get(),
+                nullptr
+            ),
+            &VkExtensionProperties::extensionName
+        )
+    },
+    _features{dev::query_features(vkDevice, _extensions)} {
+    vkGetPhysicalDeviceMemoryProperties(get(), &_memoryProperties);
+    queryProperties();
+    _maxSampleCount = evalMaxSampleCount(limits());
+    _queueFamilies = queryQueueFamilies(surfaces);
 }
 
 vector<string> PhysicalDevice::missing(
@@ -267,6 +138,78 @@ VkExternalFenceFeatureFlags PhysicalDevice::externalFenceFeatures(
     return properties.externalFenceFeatures;
 }
 
+vector<QueueFamily> PhysicalDevice::queryQueueFamilies(
+    span<cth::ref_wrapper<Surface const> const> surfaces
+) const {
+    auto const familyProperties = dev::enumerate(
+        "queue families",
+        vkGetPhysicalDeviceQueueFamilyProperties,
+        get()
+    );
+
+    vector<QueueFamily> queueFamilies{};
+    queueFamilies.reserve(familyProperties.size());
+
+    for(uint32_t i = 0; i < familyProperties.size(); ++i) {
+        bool const presentSupport = !surfaces.empty() && std::ranges::all_of(
+            surfaces,
+            [this, i](Surface const& surface) { return surface.supportsFamily(*this, i); }
+        );
+        queueFamilies.push_back(QueueFamily::Vk(i, familyProperties[i], presentSupport));
+    }
+
+    return queueFamilies;
+}
+
+void PhysicalDevice::queryProperties() {
+    VkPhysicalDeviceDescriptorHeapPropertiesEXT heapProperties{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT,
+        .pNext = nullptr,
+    };
+    // the query includes the descriptor heap properties only with their extension
+    bool const heaps = std::ranges::contains(
+        _extensions,
+        std::string_view{VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME}
+    );
+
+    VkPhysicalDeviceIDProperties idProperties{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
+        .pNext = heaps ? &heapProperties : nullptr,
+    };
+    VkPhysicalDeviceProperties2 properties{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &idProperties,
+    };
+    vkGetPhysicalDeviceProperties2(get(), &properties);
+
+    heapProperties.pNext = nullptr;
+    _properties = properties.properties;
+    _descriptorHeapProperties = heapProperties;
+    std::ranges::copy(idProperties.deviceUUID, _uuid.begin());
+}
+
+VkSampleCountFlagBits PhysicalDevice::evalMaxSampleCount(VkPhysicalDeviceLimits const& limits) {
+    VkSampleCountFlags const supportedSamples = limits.framebufferColorSampleCounts
+        & limits.framebufferDepthSampleCounts;
+
+    constexpr std::array sampleFlagBits = {
+        VK_SAMPLE_COUNT_64_BIT,
+        VK_SAMPLE_COUNT_32_BIT,
+        VK_SAMPLE_COUNT_16_BIT,
+        VK_SAMPLE_COUNT_8_BIT,
+        VK_SAMPLE_COUNT_4_BIT,
+        VK_SAMPLE_COUNT_2_BIT,
+        VK_SAMPLE_COUNT_1_BIT
+    };
+
+    for(auto const sampleFlagBit : sampleFlagBits)
+        if(supportedSamples & sampleFlagBit)
+            return sampleFlagBit;
+
+    CTH_CRITICAL(true, "invalid state, sample count not supported") {}
+    return VK_SAMPLE_COUNT_1_BIT;
+}
+
 vector<PhysicalDevice> enumerate_physical_devices(
     Instance const& instance,
     span<cth::ref_wrapper<Surface const> const> surfaces
@@ -317,10 +260,10 @@ std::optional<PhysicalDevicePick> pick_physical_device(
             || (fenceFeatures & constants::OS_FENCE_FEATURES) == constants::OS_FENCE_FEATURES;
 
         if(missing.empty() && !indices.empty() && osFences) {
-            auto const rank = dev::device_type_rank(device.properties().deviceType);
-            if(!bestOpt.has_value() || rank < dev::device_type_rank(
-                bestOpt->device.properties().deviceType
-            ))
+            auto const rank = [](PhysicalDevice const& physicalDevice) {
+                return PhysicalDevice::typeRank(physicalDevice.properties().deviceType);
+            };
+            if(!bestOpt.has_value() || rank(device) < rank(bestOpt->device))
                 bestOpt = PhysicalDevicePick{std::move(device), std::move(indices)};
             continue;
         }

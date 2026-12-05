@@ -53,12 +53,7 @@ void CmdPool::create() {
 }
 
 void CmdPool::destroy() {
-    debug_check(*this);
-    CTH_CRITICAL(
-        !unused(),
-        "command buffers of the pool must be destroyed first, got {}",
-        _buffers
-    ) {}
+    debug_check_unused(*this);
 
     _handle.reset();
 
@@ -66,12 +61,7 @@ void CmdPool::destroy() {
 }
 
 CmdPool::State CmdPool::release() {
-    debug_check(*this);
-    CTH_CRITICAL(
-        !unused(),
-        "command buffers of the pool must be destroyed first, got {}",
-        _buffers
-    ) {}
+    debug_check_unused(*this);
 
     State const state{_handle.release()};
     forget();

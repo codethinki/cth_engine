@@ -2,16 +2,13 @@
 
 #include "cvk/base/core.hpp"
 #include "cvk/base/physical_device.hpp"
-#include "cvk/data/descriptor/heap_buffer.hpp"
-
-#include <cth/numeric.hpp>
+#include "cvk/utility/vk_exceptions.hpp"
 
 #include <algorithm>
 
 
 namespace cvk {
-ResourceHeap::ResourceHeap(Core const& core, Config const& config) : _buffer
-    {core, dev::HEAP_BUFFER_CONFIG},
+ResourceHeap::ResourceHeap(Core const& core, Config const& config) : BaseHeap{core},
     _config{config} {}
 
 ResourceHeap::ResourceHeap(Core const& core, Config const& config, create_t) : ResourceHeap{
@@ -21,104 +18,75 @@ ResourceHeap::ResourceHeap(Core const& core, Config const& config, create_t) : R
 
 void ResourceHeap::create() {
     Core::debug_check(core());
+
     auto const [sampledImages, storageImages, inputAttachments] = _config;
-    CTH_CRITICAL(
-        sampledImages + storageImages + inputAttachments == 0,
-        "resource heap must have at least one descriptor"
-    ) {}
-
-    optDestroy();
-
     auto const& properties = core().physicalDevice().descriptorHeapProperties();
 
-    auto const stride = cth::num::align_to(
-        properties.imageDescriptorSize,
-        properties.imageDescriptorAlignment
+    BaseHeap::create(
+        Layout{
+            .name = "resource",
+            .descriptors = size_t{sampledImages} + storageImages + inputAttachments,
+            .descriptorSize = properties.imageDescriptorSize,
+            .descriptorAlignment = properties.imageDescriptorAlignment,
+            .reservedAlignment = std::max(
+                properties.bufferDescriptorAlignment,
+                properties.imageDescriptorAlignment
+            ),
+            .reservedSize = properties.minResourceHeapReservedRange,
+            .alignment = properties.resourceHeapAlignment,
+            .maxSize = properties.maxResourceHeapSize,
+        }
     );
-    size_t const descriptors = size_t{sampledImages} + storageImages + inputAttachments;
-    auto const reservedOffset = cth::num::align_to(
-        descriptors * stride,
-        std::max(properties.bufferDescriptorAlignment, properties.imageDescriptorAlignment)
-    );
-    auto const reservedSize = properties.minResourceHeapReservedRange;
-
-    dev::create_heap_buffer(
-        _buffer,
-        reservedOffset + reservedSize,
-        properties.resourceHeapAlignment,
-        properties.maxResourceHeapSize,
-        "resource"
-    );
-
-    _stride = stride;
-    _reservedOffset = reservedOffset;
-    _reservedSize = reservedSize;
-}
-
-void ResourceHeap::destroy() {
-    debug_check(*this);
-
-    _buffer.destroy();
-
-    forget();
 }
 
 void ResourceHeap::write(uint32_t idx, SampledImageDescriptor const& descriptor) {
-    debug_check(*this);
-    CTH_CRITICAL(
-        idx >= _config.sampledImages,
-        "index must lie in the sampled images, got {} of {}",
-        idx,
-        _config.sampledImages
-    ) {}
-    dev::write_descriptor(
-        _buffer,
-        offset<SampledImageDescriptor>() + idx * _stride,
-        _stride,
-        descriptor
-    );
+    write(idx, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptor);
 }
 
 void ResourceHeap::write(uint32_t idx, StorageImageDescriptor const& descriptor) {
-    debug_check(*this);
-    CTH_CRITICAL(
-        idx >= _config.storageImages,
-        "index must lie in the storage images, got {} of {}",
-        idx,
-        _config.storageImages
-    ) {}
-    dev::write_descriptor(
-        _buffer,
-        offset<StorageImageDescriptor>() + idx * _stride,
-        _stride,
-        descriptor
-    );
+    write(idx, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptor);
 }
 
 void ResourceHeap::write(uint32_t idx, InputAttachmentDescriptor const& descriptor) {
+    write(idx, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, descriptor);
+}
+
+template<descriptor_of<ResourceHeap> Descriptor>
+void ResourceHeap::write(uint32_t idx, VkDescriptorType type, Descriptor const& descriptor) {
     debug_check(*this);
     CTH_CRITICAL(
-        idx >= _config.inputAttachments,
-        "index must lie in the input attachments, got {} of {}",
+        idx >= DescriptorSpan<Descriptor>{*this}.size(),
+        "index must lie in the descriptors of the type, got {} of {}",
         idx,
-        _config.inputAttachments
+        DescriptorSpan<Descriptor>{*this}.size()
     ) {}
-    dev::write_descriptor(
-        _buffer,
-        offset<InputAttachmentDescriptor>() + idx * _stride,
-        _stride,
-        descriptor
+    auto const& [image, view, layout] = descriptor;
+    ImageViewConfig::debug_check(view, *image);
+
+    auto const viewInfo = view.createInfo(*image);
+    VkImageDescriptorInfoEXT const imageInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_DESCRIPTOR_INFO_EXT,
+        .pNext = nullptr,
+        .pView = &viewInfo,
+        .layout = layout,
+    };
+    VkResourceDescriptorInfoEXT const info{
+        .sType = VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT,
+        .pNext = nullptr,
+        .type = type,
+        .data = {.pImage = &imageInfo},
+    };
+    auto const cellOffset = offset<Descriptor>() + idx * stride();
+    auto const cell = this->cell(cellOffset);
+
+    auto const result = core().functions()->vkWriteResourceDescriptorsEXT(
+        core().vkDevice(),
+        1,
+        &info,
+        &cell
     );
-}
+    CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to write the image descriptor") {}
 
-VkBindHeapInfoEXT ResourceHeap::bindInfo() const {
-    debug_check(*this);
-    return dev::heap_bind_info(_buffer, _reservedOffset, _reservedSize);
-}
-
-void ResourceHeap::forget() {
-    _stride = 0;
-    _reservedOffset = 0;
-    _reservedSize = 0;
+    flushCell(cellOffset);
 }
 }

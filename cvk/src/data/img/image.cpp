@@ -72,7 +72,6 @@ void Image::destroy() {
     debug_check(*this);
 
     _handle.reset();
-    _memoryOpt.reset();
 
     forget();
 }
@@ -100,15 +99,8 @@ void Image::copy(
     VkImageLayout layout
 ) const {
     auto const region = bufferCopy(cmdBuffer, src, srcOffset, mipLevel);
-    CTH_CRITICAL(
-        (src.config().usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT) == 0,
-        "src usage must have VK_BUFFER_USAGE_TRANSFER_SRC_BIT"
-    ) {}
-    CTH_CRITICAL(
-        (_config.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0,
-        "image usage must have VK_IMAGE_USAGE_TRANSFER_DST_BIT"
-    ) {}
-
+    BaseBuffer::debug_check_usage(src, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    debug_check_usage(*this, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     CTH_CRITICAL(
         layout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && layout != VK_IMAGE_LAYOUT_GENERAL,
         "mip level must be in VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL or VK_IMAGE_LAYOUT_GENERAL, got {}",
@@ -135,15 +127,8 @@ void Image::copyTo(
     VkImageLayout layout
 ) const {
     auto const region = bufferCopy(cmdBuffer, dst, dstOffset, mipLevel);
-    CTH_CRITICAL(
-        (dst.config().usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT) == 0,
-        "dst usage must have VK_BUFFER_USAGE_TRANSFER_DST_BIT"
-    ) {}
-    CTH_CRITICAL(
-        (_config.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0,
-        "image usage must have VK_IMAGE_USAGE_TRANSFER_SRC_BIT"
-    ) {}
-
+    BaseBuffer::debug_check_usage(dst, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    debug_check_usage(*this, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     CTH_CRITICAL(
         layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && layout != VK_IMAGE_LAYOUT_GENERAL,
         "mip level must be in VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL or VK_IMAGE_LAYOUT_GENERAL, got {}",
@@ -168,27 +153,12 @@ void Image::blitMipLevels(
     uint32_t mipLevels,
     VkFilter filter
 ) const {
-    debug_check(*this);
-    CTH_CRITICAL(!cmdBuffer.recording(), "command buffer must be recording") {}
-    CTH_CRITICAL(
-        firstMipLevel == 0 || firstMipLevel >= _config.mipLevels,
-        "first mip level must lie in [1, mip levels)"
-    ) {}
+    BaseCmdBuffer::debug_check_recording(cmdBuffer);
+    debug_check_usage(*this, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    debug_check_mip_range(*this, firstMipLevel, mipLevels);
+    CTH_CRITICAL(firstMipLevel == 0, "mip level 0 has no level before it to blit from") {}
 
-    auto const levels = mipLevels == VK_REMAINING_MIP_LEVELS
-        ? _config.mipLevels - firstMipLevel
-        : mipLevels;
-    CTH_CRITICAL(
-        levels == 0 || levels > _config.mipLevels - firstMipLevel,
-        "mip levels must lie in the image"
-    ) {}
-
-    constexpr VkImageUsageFlags transfer = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-        | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    CTH_CRITICAL(
-        (_config.usage & transfer) != transfer,
-        "image usage must have VK_IMAGE_USAGE_TRANSFER_SRC_BIT and VK_IMAGE_USAGE_TRANSFER_DST_BIT"
-    ) {}
+    auto const levels = mipCount(firstMipLevel, mipLevels);
 
     auto const corner = [this](uint32_t mipLevelIdx) {
         auto const extent = mip_extent(_extent, mipLevelIdx);
@@ -218,19 +188,9 @@ void Image::blitMipLevels(
         VkImageBlit2 const region{
             .sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
             .pNext = nullptr,
-            .srcSubresource = {
-                .aspectMask = aspectMask(),
-                .mipLevel = mipLevelIdx - 1,
-                .baseArrayLayer = 0,
-                .layerCount = arrayLayers(),
-            },
+            .srcSubresource = subresourceLayers(mipLevelIdx - 1),
             .srcOffsets = {{0, 0, 0}, corner(mipLevelIdx - 1)},
-            .dstSubresource = {
-                .aspectMask = aspectMask(),
-                .mipLevel = mipLevelIdx,
-                .baseArrayLayer = 0,
-                .layerCount = arrayLayers(),
-            },
+            .dstSubresource = subresourceLayers(mipLevelIdx),
             .dstOffsets = {{0, 0, 0}, corner(mipLevelIdx)},
         };
         VkBlitImageInfo2 const info{
@@ -257,7 +217,7 @@ VkBufferImageCopy2 Image::bufferCopy(
 ) const {
     debug_check(*this);
     BaseBuffer::debug_check(buffer);
-    CTH_CRITICAL(!cmdBuffer.recording(), "command buffer must be recording") {}
+    BaseCmdBuffer::debug_check_recording(cmdBuffer);
     CTH_CRITICAL(mipLevel >= mipLevels(), "mip level must lie in the image") {}
     CTH_CRITICAL(!std::has_single_bit(aspectMask()), "a copy needs exactly one aspect") {}
 
@@ -268,12 +228,7 @@ VkBufferImageCopy2 Image::bufferCopy(
         .bufferOffset = bufferOffset,
         .bufferRowLength = 0,
         .bufferImageHeight = 0,
-        .imageSubresource = {
-            .aspectMask = aspectMask(),
-            .mipLevel = mipLevel,
-            .baseArrayLayer = 0,
-            .layerCount = arrayLayers(),
-        },
+        .imageSubresource = subresourceLayers(mipLevel),
         .imageOffset = {0, 0, 0},
         .imageExtent = {extent.width, extent.height, 1},
     };

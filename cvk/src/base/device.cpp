@@ -131,12 +131,7 @@ vector<uint32_t> Device::calcQueueFamiliesQueueCounts(span<uint32_t const> famil
     vector<uint32_t> queueCounts(_physicalDevice->queueFamilies().size());
 
     for(auto const familyIndex : familyIndices) {
-        CTH_CRITICAL(
-            familyIndex >= queueCounts.size(),
-            "queue family index must be less than the family count {}, got {}",
-            queueCounts.size(),
-            familyIndex
-        ) {}
+        PhysicalDevice::debug_check_family_index(*_physicalDevice, familyIndex);
         ++queueCounts[familyIndex];
     }
 
@@ -211,12 +206,7 @@ void Device::createQueues(span<queue_family_index_t const> familyIndices) {
     _queues.reserve(familyIndices.size());
 
     for(auto const familyIndex : familyIndices) {
-        CTH_CRITICAL(
-            familyIndex >= queueCounts.size(),
-            "queue family index must be less than the family count {}, got {}",
-            queueCounts.size(),
-            familyIndex
-        ) {}
+        PhysicalDevice::debug_check_family_index(*_physicalDevice, familyIndex);
         auto& queueIndex = queueCounts[familyIndex];
 
         VkQueue ptr = VK_NULL_HANDLE;

@@ -108,27 +108,14 @@ void Memory::invalidate(Range range) const {
 
 void Memory::write(std::span<std::byte const> data, size_t offset) const {
     debug_check(*this);
-    CTH_CRITICAL(
-        (properties() & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0,
-        "memory must be host visible"
-    ) {}
-    CTH_CRITICAL(
-        offset > size() || data.size() > size() - offset,
-        "range must lie in the memory"
-    ) {}
 
     if(data.empty())
         return;
 
     // not vmaCopyMemoryToAllocation(): it flushes after the unmap, non coherent memory must be mapped to flush
-    VkResult result = VK_SUCCESS;
-    {
-        auto const mapping = map({.offset = offset, .size = data.size()});
-        std::ranges::copy(data, mapping.begin());
-        result = vmaFlushAllocation(allocator(), get(), offset, data.size());
-    }
-
-    CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to flush memory") {}
+    auto const mapping = map({.offset = offset, .size = data.size()});
+    std::ranges::copy(data, mapping.begin());
+    flush({.offset = offset, .size = data.size()});
 }
 
 void destroy(VmaAllocator vmaAllocator, VmaAllocation vmaAllocation) {

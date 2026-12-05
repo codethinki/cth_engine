@@ -8,7 +8,6 @@
 
 #include <cth/io/log.hpp>
 
-#include <algorithm>
 #include <vector>
 
 
@@ -96,12 +95,12 @@ struct ImageConfig {
         };
     }
 
-    //TODO review one place for the rule: the create info and the jvk tracking read it
+    // one place for the rule: the create info and the jvk tracking read it
     /**
      * @return `VK_SHARING_MODE_CONCURRENT` for two or more `queueFamilies`, else `VK_SHARING_MODE_EXCLUSIVE`
      */
     [[nodiscard]] constexpr VkSharingMode sharingMode() const {
-        return queueFamilies.size() >= 2 ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE;
+        return sharing_mode(queueFamilies);
     }
 
     /**
@@ -138,7 +137,7 @@ constexpr void ImageConfig::debug_check(ImageConfig const& config) {
         (config.aspectMask & ~format_aspects(config.format)) != 0,
         "the aspects of the format must contain the aspect mask"
     ) {}
-    CTH_CRITICAL(config.usage == 0, "usage must not be 0") {}
+    dev::debug_check_resource_config(config.usage, config.queueFamilies);
     CTH_CRITICAL(config.mipLevels == 0, "at least one mip level is required") {}
     CTH_CRITICAL(config.arrayLayers == 0, "at least one layer is required") {}
     CTH_CRITICAL(
@@ -150,13 +149,6 @@ constexpr void ImageConfig::debug_check(ImageConfig const& config) {
         config.initialLayout != VK_IMAGE_LAYOUT_UNDEFINED
         && config.initialLayout != VK_IMAGE_LAYOUT_PREINITIALIZED,
         "initial layout must be undefined or preinitialized"
-    ) {}
-
-    auto families = config.queueFamilies;
-    std::ranges::sort(families);
-    CTH_CRITICAL(
-        std::ranges::adjacent_find(families) != families.end(),
-        "queue families must be unique"
     ) {}
 }
 }
