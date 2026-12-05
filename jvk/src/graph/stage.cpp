@@ -82,14 +82,15 @@ void StageSlot::begin() {
     // the values of this frame, then next(): the submission of the next frame of the slot reads
     // them after the mark
     // noexcept: without the skip info no skip submit marks the slot, the waiters would hang
-    [&]() noexcept { slotSubmit.skipInfo(info, extraWaits, extraBinaryWaits); }();
+    [&]() noexcept {
+        slotSubmit.skipInfo(info, extraWaits, extraBinaryWaits);
+        // the submit or the skip comes after every use of the images: the ready point of a drop
+        for(auto const& image : presents)
+            info.signals.push_back(image.ready());
+    }();
     extraWaits.clear();
     extraBinaryWaits.clear();
     slotSubmit.next(graph->config().frameSlots);
-
-    // the submit or the skip comes after every use of the images: the ready point of a drop
-    for(auto const& image : presents)
-        info.signals.push_back(image.ready());
 }
 
 void StageSlot::presentBarriers() {
