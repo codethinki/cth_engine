@@ -33,7 +33,7 @@ CGFW_TEST(Window, create_and_destroy) {
     CGFW_SKIP_WITHOUT_DISPLAY();
     Window window{test::window_config()};
 
-    window.create();
+    window.create(test::cgfw_context());
     ASSERT_TRUE(window.created());
     EXPECT_NE(window.get(), nullptr);
 
@@ -44,7 +44,7 @@ CGFW_TEST(Window, create_and_destroy) {
 CGFW_TEST(Window, constructor_creates) {
     CGFW_SKIP_WITHOUT_DISPLAY();
 
-    Window const window{test::window_config(), create};
+    Window const window{test::window_config(), test::cgfw_context()};
 
     EXPECT_TRUE(window.created());
     EXPECT_FALSE(window.shouldClose());
@@ -52,7 +52,7 @@ CGFW_TEST(Window, constructor_creates) {
 
 CGFW_TEST(Window, release_and_wrap) {
     CGFW_SKIP_WITHOUT_DISPLAY();
-    Window window{test::window_config(), create};
+    Window window{test::window_config(), test::cgfw_context()};
     auto const rgfwWindow = window.get();
 
     auto const state = window.release();
@@ -66,7 +66,7 @@ CGFW_TEST(Window, release_and_wrap) {
 
 CGFW_TEST(Window, move_keeps_the_window) {
     CGFW_SKIP_WITHOUT_DISPLAY();
-    Window window{test::window_config(), create};
+    Window window{test::window_config(), test::cgfw_context()};
     auto const rgfwWindow = window.get();
 
     Window moved{std::move(window)};
@@ -79,7 +79,7 @@ CGFW_TEST(Window, move_keeps_the_window) {
 
 CGFW_TEST(Window, poll_events_returns_without_events) {
     CGFW_SKIP_WITHOUT_DISPLAY();
-    Window window{test::window_config(), create};
+    Window window{test::window_config(), test::cgfw_context()};
 
     // a render loop polls every frame: no wait for an event, the bound is far above a poll
     auto const start = std::chrono::steady_clock::now();
@@ -91,8 +91,8 @@ CGFW_TEST(Window, poll_events_returns_without_events) {
 
 CGFW_TEST(Window, move_assignment_destroys_the_old_window) {
     CGFW_SKIP_WITHOUT_DISPLAY();
-    Window window{test::window_config("old"), create};
-    Window other{test::window_config("new"), create};
+    Window window{test::window_config("old"), test::cgfw_context()};
+    Window other{test::window_config("new"), test::cgfw_context()};
     auto const rgfwWindow = other.get();
 
     window = std::move(other);
@@ -106,9 +106,9 @@ CGFW_TEST(Window, windows_exist_at_the_same_time) {
     CGFW_SKIP_WITHOUT_DISPLAY();
 
     std::array<Window, 3> windows{
-        Window{test::window_config("first"), create},
-        Window{test::window_config("second"), create},
-        Window{test::window_config("third"), create},
+        Window{test::window_config("first"), test::cgfw_context()},
+        Window{test::window_config("second"), test::cgfw_context()},
+        Window{test::window_config("third"), test::cgfw_context()},
     };
 
     windows[0].pollEvents();
@@ -123,7 +123,7 @@ CGFW_TEST(Window, windows_exist_at_the_same_time) {
 
 CGFW_TEST(Window, native_handles_are_not_nullptr) {
     CGFW_SKIP_WITHOUT_DISPLAY();
-    Window const window{test::window_config(), create};
+    Window const window{test::window_config(), test::cgfw_context()};
 
     auto const [display, nativeWindow] = window.nativeWindow();
 
@@ -133,8 +133,8 @@ CGFW_TEST(Window, native_handles_are_not_nullptr) {
 
 CGFW_TEST(Window, windows_at_the_same_time_have_the_same_display) {
     CGFW_SKIP_WITHOUT_DISPLAY();
-    Window const first{test::window_config("first"), create};
-    Window const second{test::window_config("second"), create};
+    Window const first{test::window_config("first"), test::cgfw_context()};
+    Window const second{test::window_config("second"), test::cgfw_context()};
 
     auto const firstNative = first.nativeWindow();
     auto const secondNative = second.nativeWindow();
@@ -146,7 +146,7 @@ CGFW_TEST(Window, windows_at_the_same_time_have_the_same_display) {
 CGFW_TEST(Window, surface_of_an_instance_with_the_extensions) {
     CGFW_SKIP_WITHOUT_DISPLAY();
     test::InstanceContext const context{};
-    Window const window{test::window_config(), create};
+    Window const window{test::window_config(), test::cgfw_context()};
 
     auto const surface = window.surface(context.instance);
 
@@ -155,7 +155,7 @@ CGFW_TEST(Window, surface_of_an_instance_with_the_extensions) {
 
 CGFW_TEST(Window, extent_is_the_size_of_the_window) {
     CGFW_SKIP_WITHOUT_DISPLAY();
-    Window window{test::window_config(), create};
+    Window window{test::window_config(), test::cgfw_context()};
     window.pollEvents();
 
     // the window manager can change the size of the config, a tiling one does
@@ -168,7 +168,7 @@ CGFW_TEST(Window, extent_is_the_size_of_the_window) {
 CGFW_TEST(Window, extent_callback_of_the_surface_reads_the_window) {
     CGFW_SKIP_WITHOUT_DISPLAY();
     test::InstanceContext const context{};
-    Window window{test::window_config(), create};
+    Window window{test::window_config(), test::cgfw_context()};
     window.pollEvents();
     auto surface = window.surface(context.instance);
 

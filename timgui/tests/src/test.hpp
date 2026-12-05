@@ -33,6 +33,12 @@ inline constexpr VkExtent2D WINDOW_EXTENT{64, 64};
 [[nodiscard]] bool display_available();
 
 /**
+ * @return the cgfw context of the process, the test environment holds it
+ * @pre `display_available()`
+ */
+[[nodiscard]] cgfw::Context const& cgfw_context();
+
+/**
  * hidden window: a test run shows no window
  */
 [[nodiscard]] inline cgfw::Window::Config window_config() {

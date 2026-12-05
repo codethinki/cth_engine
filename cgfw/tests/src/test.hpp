@@ -27,6 +27,12 @@ constexpr std::string_view APP_NAME = "cgfw_tests";
 [[nodiscard]] bool display_available();
 
 /**
+ * @return the context of the process, the test environment holds it
+ * @pre `display_available()`
+ */
+[[nodiscard]] Context const& cgfw_context();
+
+/**
  * hidden window: a test run shows no window
  */
 [[nodiscard]] inline Window::Config window_config(std::string title = "cgfw test") {

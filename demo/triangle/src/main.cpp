@@ -6,6 +6,7 @@
 #include "jvk/graph/stage.hpp"
 #include "jvk/graph/stage_graph.hpp"
 
+#include "cgfw/window/context.hpp"
 #include "cgfw/window/window.hpp"
 
 #include "cvk/base/cvk.hpp"
@@ -148,7 +149,8 @@ cth::co::executor_task<void> draw_frames(
  */
 void run() {
     cvk::Cvk const cvk{};
-    cgfw::Window window{{.title = "triangle", .extent = WINDOW_EXTENT}, cgfw::create};
+    cgfw::Context const context{};
+    cgfw::Window window{{.title = "triangle", .extent = WINDOW_EXTENT}, context};
 
     // the surface extensions of the window and the instance extensions of a present queue
     auto extensions = cgfw::instance_extensions();
