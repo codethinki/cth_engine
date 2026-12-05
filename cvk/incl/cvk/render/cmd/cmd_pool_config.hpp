@@ -23,6 +23,14 @@ struct CmdPoolConfig {
      */
     VkCommandPoolCreateFlags flags = DEFAULT_FLAGS;
 
+    /**
+     * @return `flags` has `VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT`: the command buffers
+     *  reset one by one, `BaseCmdBuffer::reset()` and implicitly at their begin
+     */
+    [[nodiscard]] constexpr bool resetsBuffers() const {
+        return (flags & VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT) != 0;
+    }
+
     [[nodiscard]] constexpr VkCommandPoolCreateInfo createInfo() const {
         return VkCommandPoolCreateInfo{
             .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,

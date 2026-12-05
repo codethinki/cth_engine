@@ -96,6 +96,7 @@ public:
      * @pre the info lives until the end of the task, nothing changes it
      * @pre the preconditions of `cvk::Queue::submit()`
      * @throws cvk::vk_result_exception result of `vkQueueSubmit2()`
+     * @throws cvk::cvk_exception reason: a command buffer is `cvk::BaseCmdBuffer::invalid()`
      */
     [[nodiscard]] cth::co::executor_task<void> submit(SubmitInfo const&);
 

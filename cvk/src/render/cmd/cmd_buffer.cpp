@@ -90,15 +90,15 @@ void BaseCmdBuffer::end() {
     auto const result = core().functions()->vkEndCommandBuffer(get());
     clearRecording();
 
-    CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to end command buffer") {}
+    // Vulkan leaves the command buffer invalid
+    CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to end command buffer") {
+        setState(RecordState::INVALID);
+    }
 }
 
 void BaseCmdBuffer::reset(VkCommandBufferResetFlags flags) {
     debug_check(*this);
-    CTH_CRITICAL(
-        (pool().config().flags & VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT) == 0,
-        "pool must allow command buffer resets"
-    ) {}
+    CTH_CRITICAL(!pool().config().resetsBuffers(), "pool must allow command buffer resets") {}
 
     auto const result = core().functions()->vkResetCommandBuffer(get(), flags);
     clearRecording();
@@ -452,8 +452,7 @@ void BaseCmdBuffer::begin(VkCommandBufferBeginInfo const& info) {
     CVK_RESULT_STABLE_THROW(result != VK_SUCCESS, result, "failed to begin command buffer") {}
 
     clearRecording();
-    _recording = true;
-    _beginResets = pool().resets();
+    setState(RecordState::RECORDING);
 }
 
 void BaseCmdBuffer::recordAttachmentMapping() const {
@@ -467,9 +466,14 @@ void BaseCmdBuffer::recordAttachmentMapping() const {
 }
 
 void BaseCmdBuffer::clearRecording() {
-    _recording = false;
+    _state = RecordState::IDLE;
     _renderingOpt.reset();
     _continuedViewMaskOpt.reset();
+}
+
+void BaseCmdBuffer::setState(RecordState state) {
+    _state = state;
+    _stateResets = pool().resets();
 }
 
 void BaseCmdBuffer::forget() { clearRecording(); }
@@ -551,8 +555,14 @@ void PrimaryCmdBuffer::begin(VkCommandBufferUsageFlags usage) {
 void PrimaryCmdBuffer::execute(
     span<cth::ref_wrapper<SecondaryCmdBuffer const> const> secondaries
 ) const {
-    for(SecondaryCmdBuffer const& secondary : secondaries)
+    for(SecondaryCmdBuffer const& secondary : secondaries) {
         SecondaryCmdBuffer::debug_check_executable(secondary);
+        CVK_STABLE_THROW(
+            secondary.invalid(),
+            "a secondary is invalid, its end() failed, got {}",
+            secondary.get()
+        ) {}
+    }
 
     std::vector const vkBuffers{
         std::from_range,
@@ -573,6 +583,7 @@ void PrimaryCmdBuffer::execute(SecondaryCmdBuffer const& secondary) const {
 VkCommandBufferSubmitInfo PrimaryCmdBuffer::submitInfo() const {
     debug_check(*this);
     CTH_CRITICAL(recording(), "command buffers must end their recording first") {}
+    CVK_STABLE_THROW(invalid(), "the command buffer is invalid, its end() failed, got {}", get()) {}
 
     return VkCommandBufferSubmitInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
