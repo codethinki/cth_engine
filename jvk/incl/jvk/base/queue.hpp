@@ -153,10 +153,8 @@ public:
      *  records the acquire operations and waits for the returned value
      * @pre acquire operations: the waits cover the submit of their release operations
      * @pre the waits and the binary signals live until the end of the task, unchanged
-     * @throws cvk::vk_result_exception result of `vkQueueSubmit2()`
+     * @throws cvk::vk_result_exception result of `vkEndCommandBuffer()` or `vkQueueSubmit2()`
      * @throws cvk::vk_result_exception result of `vkCreateCommandPool()` or `vkAllocateCommandBuffers()`
-     * @throws cvk::cvk_exception reason: the end of the transfer command buffer failed, see
-     *  `cvk::BaseCmdBuffer::invalid()`
      */
     [[nodiscard]] cth::co::executor_task<SemaphoreSubmitInfo> transfer(
         cvk::Barrier barriers,

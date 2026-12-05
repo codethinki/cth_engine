@@ -113,16 +113,19 @@ std::pair<bool, bool> StageSlot::recordBarriers(cvk::Barrier const& prologueBarr
     // off the strand: the prologue and the epilogue belong to the submission of the slot
     bool const withPrologue = !prologueBarriers.empty();
     if(withPrologue) {
-        auto const recording = prologue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        // the explicit end throws with its result, the scope covers an exception
+        auto recording = prologue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
         prologueBarriers.execute(prologue);
+        recording.end();
     }
 
     bool const withEpilogue = !epilogueBarriers.empty() || !presentReleases.empty();
     if(withEpilogue) {
-        auto const recording = epilogue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        auto recording = epilogue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
         // two executes: two barriers of one image in one execute have no order
         epilogueBarriers.execute(epilogue);
         presentReleases.execute(epilogue);
+        recording.end();
     }
     return {withPrologue, withEpilogue};
 }
