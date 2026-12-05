@@ -141,7 +141,7 @@ public:
     /**
      * the end of the scope does nothing, the caller ends the recording
      */
-    void release() { static_cast<void>(_cmdBufferPtr.release()); }
+    void release() { [[maybe_unused]] auto* const cmdBufferPtr = _cmdBufferPtr.release(); }
 
     [[nodiscard]] CmdBuffer* operator->() const { return _cmdBufferPtr.get(); }
     [[nodiscard]] CmdBuffer& operator*() const { return *_cmdBufferPtr; }

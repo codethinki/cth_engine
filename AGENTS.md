@@ -119,6 +119,8 @@ The CLion code style of the project (`.idea/codeStyles/Project.xml`) is the refe
 - Mark every function `constexpr` that can run at compile time, also when nothing uses it there yet.
   A handle owner cannot exist at compile time: its lifecycle is not `constexpr`.
 - Put `[[nodiscard]]` on every function that returns a value the caller must use.
+- Drop a result in a `[[maybe_unused]]` local, never with a cast to `void`:
+  `[[maybe_unused]] auto const state = image.release();`.
 - Put `explicit` on constructors with one parameter and on tag constructors.
 - Use `auto const` for locals that do not change.
 - Initialize aggregates with designated initializers. Vulkan structs always get `.sType` and `.pNext`.
