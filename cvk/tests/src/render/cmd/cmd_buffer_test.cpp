@@ -12,11 +12,42 @@
 #include <span>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 
 namespace cvk {
 using test::pool_config;
+
+namespace {
+    /** the `vkEndCommandBuffer()` of the device table before `failing_end()` */
+    PFN_vkEndCommandBuffer realEndCommandBuffer = nullptr;
+
+    /**
+     * ends the command buffer, then reports out of memory: a failed end without an invalid buffer
+     */
+    VKAPI_ATTR VkResult VKAPI_CALL failing_end(VkCommandBuffer vkBuffer) {
+        static_cast<void>(realEndCommandBuffer(vkBuffer));
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+
+    /**
+     * ends the recording with `failing_end()`
+     * @details the core reads the device table at each call, the end restores it
+     */
+    void fail_end(Core const& core, BaseCmdBuffer& cmdBuffer) {
+        auto* const table = const_cast<VolkDeviceTable*>(core.functions());
+        realEndCommandBuffer = std::exchange(table->vkEndCommandBuffer, failing_end);
+        try {
+            cmdBuffer.end();
+            ADD_FAILURE() << "the end must throw";
+        }
+        catch(vk_result_exception const& e) {
+            EXPECT_EQ(e.vkResult(), VK_ERROR_OUT_OF_HOST_MEMORY);
+        }
+        table->vkEndCommandBuffer = realEndCommandBuffer;
+    }
+}
 
 CVK_TEST(CmdBuffer, inheritance_rendering_info) {
     static_assert(
@@ -352,5 +383,100 @@ CVK_TEST(CmdBuffer, decompose_returns_the_pool_and_the_released_handle) {
     EXPECT_EQ(vkReleased, vkBuffer);
 
     cvk::destroy(context.core.deviceTable(), vkPool, vkReleased);
+}
+
+CVK_TEST(CmdBuffer, is_not_invalid_without_a_failed_end) {
+    test::Context const context{};
+    CmdPool const pool{context.core, pool_config(context.core), create};
+    PrimaryCmdBuffer primary{pool, create};
+    EXPECT_FALSE(primary.invalid());
+
+    primary.begin();
+    primary.end();
+    EXPECT_FALSE(primary.invalid());
+
+    pool.reset();
+    EXPECT_FALSE(primary.invalid());
+}
+
+CVK_TEST(CmdBuffer, failed_end_leaves_the_buffer_invalid_until_a_pool_reset) {
+    test::Context const context{};
+    CmdPool const pool{context.core, pool_config(context.core), create};
+    PrimaryCmdBuffer primary{pool, create};
+    primary.begin();
+
+    fail_end(context.core, primary);
+    EXPECT_TRUE(primary.invalid());
+    EXPECT_FALSE(primary.recording());
+
+    pool.reset();
+    EXPECT_FALSE(primary.invalid());
+}
+
+CVK_TEST(CmdBuffer, submit_of_an_invalid_buffer_throws) {
+    test::Context const context{};
+    CmdPool const pool{context.core, pool_config(context.core), create};
+    PrimaryCmdBuffer primary{pool, create};
+    primary.begin();
+    fail_end(context.core, primary);
+
+    EXPECT_THROW(test::submit_and_wait(context, primary), cvk_exception);
+}
+
+CVK_TEST(CmdBuffer, execute_of_an_invalid_secondary_throws) {
+    test::Context const context{};
+    CmdPool const pool{context.core, pool_config(context.core), create};
+    SecondaryCmdBuffer secondary{pool, create};
+    secondary.begin();
+    fail_end(context.core, secondary);
+
+    PrimaryCmdBuffer primary{pool, create};
+    primary.begin();
+    EXPECT_THROW(primary.execute(secondary), cvk_exception);
+    primary.end();
+}
+
+CVK_TEST(CmdBuffer, begin_of_an_invalid_buffer_throws_without_buffer_resets) {
+    test::Context const context{};
+    auto config = pool_config(context.core);
+    config.flags = 0;
+    CmdPool const pool{context.core, config, create};
+    PrimaryCmdBuffer primary{pool, create};
+    primary.begin();
+    fail_end(context.core, primary);
+
+    EXPECT_THROW(primary.begin(), cvk_exception);
+    EXPECT_FALSE(primary.recording());
+
+    pool.reset();
+    primary.begin();
+    primary.end();
+    test::submit_and_wait(context, primary);
+}
+
+CVK_TEST(CmdBuffer, begin_with_buffer_resets_starts_clean) {
+    test::Context const context{};
+    CmdPool const pool{context.core, pool_config(context.core), create};
+    PrimaryCmdBuffer primary{pool, create};
+    primary.begin();
+    fail_end(context.core, primary);
+
+    primary.begin();
+    EXPECT_FALSE(primary.invalid());
+    EXPECT_TRUE(primary.recording());
+
+    primary.end();
+    test::submit_and_wait(context, primary);
+}
+
+CVK_TEST(CmdBuffer, reset_ends_the_invalid_state) {
+    test::Context const context{};
+    CmdPool const pool{context.core, pool_config(context.core), create};
+    PrimaryCmdBuffer primary{pool, create};
+    primary.begin();
+    fail_end(context.core, primary);
+
+    primary.reset();
+    EXPECT_FALSE(primary.invalid());
 }
 }

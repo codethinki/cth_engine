@@ -17,6 +17,7 @@
 #include <cth/ptr/ref_wrapper.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <optional>
 #include <ranges>
@@ -52,6 +53,8 @@ concept push_constant_data = push_constant_range<T> || (cth::mta::trivially_copy
  * `VkCommandBuffer` wrapper
  * @details allocated from its pool
  * @details base of `PrimaryCmdBuffer` and `SecondaryCmdBuffer`
+ * @details `invalid()` tracks a failed `end()` only, the validation layers report the other causes
+ *  of the invalid state, e.g. a destroyed resource
  */
 class BaseCmdBuffer {
 public:
@@ -101,7 +104,8 @@ public:
     /**
      * ends the recording
      * @pre `recording()`
-     * @throws cvk::vk_result_exception result of `vkEndCommandBuffer()`
+     * @post not `recording()`
+     * @throws cvk::vk_result_exception result of `vkEndCommandBuffer()`, then `invalid()`
      */
     void end();
 
@@ -371,9 +375,14 @@ public:
     /**
      * @return recording, a reset of the pool ends it
      */
-    [[nodiscard]] constexpr bool recording() const {
-        return created() && _recording && _beginResets == pool().resets();
-    }
+    [[nodiscard]] constexpr bool recording() const { return inState(RecordState::RECORDING); }
+
+    /**
+     * @return a failed `end()` left the command buffer invalid
+     * @details a reset ends it: of the pool, `reset()` or a `begin()` that resets the buffer, see
+     *  `CmdPoolConfig::resetsBuffers()`
+     */
+    [[nodiscard]] constexpr bool invalid() const { return inState(RecordState::INVALID); }
 
     /**
      * @return info of the rendering the command buffer began, with the area and the current attachment mapping
@@ -412,6 +421,7 @@ protected:
      * @pre `created()`
      * @pre `!recording()`
      * @post `recording()`
+     * @throws cvk::cvk_exception reason: `invalid()` and no `CmdPoolConfig::resetsBuffers()`
      * @throws cvk::vk_result_exception result of `vkBeginCommandBuffer()`
      */
     void begin(VkCommandBufferBeginInfo const&);
@@ -423,6 +433,12 @@ protected:
     std::optional<uint32_t> _continuedViewMaskOpt = std::nullopt;
 
 private:
+    enum class RecordState : uint8_t {
+        IDLE, ///< initial or executable
+        RECORDING,
+        INVALID, ///< a failed `end()`
+    };
+
     class pool_deleter {
     public:
         constexpr explicit pool_deleter(CmdPool const& pool) : _pool{pool} {}
@@ -436,11 +452,19 @@ private:
         cth::ref_wrapper<CmdPool const> _pool;
     };
 
+    /** @return `_state` is `state` and the pool had no reset since the change */
+    [[nodiscard]] constexpr bool inState(RecordState state) const {
+        return created() && _state == state && _stateResets == pool().resets();
+    }
+
     void recordAttachmentMapping() const;
 
     void pushDataBytes(std::span<std::byte const> data, uint32_t offset) const;
 
     void clearRecording();
+
+    /** sets `_state` with the current `CmdPool::resets()` */
+    void setState(RecordState state);
 
     void forget();
 
@@ -458,8 +482,9 @@ private:
 
     unique_handle<VkCommandBuffer, pool_deleter> _handle;
     VkCommandBufferLevel _level;
-    bool _recording = false;
-    uint64_t _beginResets = 0;
+    /** a reset of the pool since `_stateResets` -> `IDLE` */
+    RecordState _state = RecordState::IDLE;
+    uint64_t _stateResets = 0; ///< `CmdPool::resets()` at the change of `_state`
     std::optional<RenderingInfo> _renderingOpt = std::nullopt;
 
 public:
@@ -469,6 +494,12 @@ public:
     BaseCmdBuffer& operator=(BaseCmdBuffer&& other) noexcept = default;
 
     static constexpr void debug_check(BaseCmdBuffer const&);
+
+    /**
+     * checks not `invalid()`
+     * @throws cvk::cvk_exception reason: `invalid()`
+     */
+    static void check_valid(BaseCmdBuffer const&);
 
     /**
      * checks `created()`, `recording()`
@@ -561,6 +592,7 @@ public:
      * @pre `created()`
      * @pre `!recording()`
      * @post `recording()`
+     * @throws cvk::cvk_exception reason: `invalid()` and no `CmdPoolConfig::resetsBuffers()`
      * @throws cvk::vk_result_exception result of `vkBeginCommandBuffer()`
      */
     void begin(VkCommandBufferUsageFlags usage = 0);
@@ -572,12 +604,14 @@ public:
      * @pre `rendering()` -> `VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT`
      * @pre `rendering()` -> the secondaries continue it with the current attachment mapping
      * @pre outside of a rendering -> the secondaries continue no rendering
+     * @throws cvk::cvk_exception reason: a secondary is `invalid()`
      */
     void execute(std::span<cth::ref_wrapper<SecondaryCmdBuffer const> const> secondaries) const;
 
     //TEMP until libstdc++ has std::span from a braced list (P2447)
     /**
      * records the secondary command buffers of a braced list
+     * @throws cvk::cvk_exception reason: a secondary is `invalid()`
      */
     void execute(
         std::initializer_list<cth::ref_wrapper<SecondaryCmdBuffer const>> secondaries
@@ -585,6 +619,7 @@ public:
 
     /**
      * records the secondary command buffer
+     * @throws cvk::cvk_exception reason: the secondary is `invalid()`
      */
     void execute(SecondaryCmdBuffer const& secondary) const;
 
@@ -601,6 +636,7 @@ public:
     /**
      * vulkan info of the command buffer in a submit
      * @pre `created()`, `!recording()`
+     * @throws cvk::cvk_exception reason: `invalid()`
      */
     [[nodiscard]] VkCommandBufferSubmitInfo submitInfo() const;
 
@@ -652,6 +688,7 @@ public:
      * @pre `!recording()`
      * @pre the heaps of `heaps` are created and bound in the primary at the execute
      * @post `recording()`
+     * @throws cvk::cvk_exception reason: `invalid()` and no `CmdPoolConfig::resetsBuffers()`
      * @throws cvk::vk_result_exception result of `vkBeginCommandBuffer()`
      */
     void begin(VkCommandBufferUsageFlags usage = 0, HeapInheritance const& heaps = {});
@@ -666,6 +703,7 @@ public:
      * @pre `AttachmentMapping::debug_check()` passes for the color formats
      * @pre the heaps of `heaps` are created and bound in the primary at the execute
      * @post `recording()`
+     * @throws cvk::cvk_exception reason: `invalid()` and no `CmdPoolConfig::resetsBuffers()`
      * @throws cvk::vk_result_exception result of `vkBeginCommandBuffer()`
      */
     void begin(
