@@ -596,8 +596,8 @@ JVK_TEST(StageGraph, secondaries_record_on_several_threads) {
         for(size_t i = 0; i < SECONDARIES; ++i)
             threads.emplace_back(
                 [&stage, &readbacks, &staging, i] {
-                    auto& secondary = stage.beginSecondary(i);
-                    readbacks[i].copy(secondary, staging);
+                    auto const secondary = stage.beginSecondary(i);
+                    readbacks[i].copy(*secondary, staging);
                 }
             );
     }

@@ -9,6 +9,7 @@
 #include "cvk/render/cmd/rendering_info.hpp"
 #include "cvk/utility/constants.hpp"
 #include "cvk/utility/types.hpp"
+#include "cvk/utility/vk_exceptions.hpp"
 
 #include <volk.h>
 
@@ -98,6 +99,68 @@ public:
     scoped_rendering& operator=(scoped_rendering const& other) = delete;
     scoped_rendering& operator=(scoped_rendering&& other) = delete;
 };
+
+/**
+ * recording of a jvk command buffer for the scope, ends it at its end
+ * @details
+ * - `begin()` of the command buffer returns it
+ * - normal end and exception: calls `optEnd()` of the command buffer
+ * - a failed end at the scope end: no throw, the command buffer is
+ *   `cvk::BaseCmdBuffer::invalid()`, its submit or execute throws
+ * - an explicit `end()` of the command buffer or `PrimaryCmdBuffer::execute()` of the secondary:
+ *   the end does nothing
+ * - a moved-from or released scope does nothing
+ * - `->` and `*` reach the command buffer
+ * @tparam CmdBuffer a jvk command buffer
+ * @attention a coroutine destroyed while suspended with the scope alive ends the recording
+ */
+template<class CmdBuffer>
+class scoped_recording {
+public:
+    /**
+     * @param cmdBuffer that began the recording
+     */
+    explicit constexpr
+    scoped_recording(CmdBuffer& cmdBuffer) noexcept : _cmdBufferPtr{&cmdBuffer} {}
+
+    ~scoped_recording() {
+        if(!_cmdBufferPtr)
+            return;
+        // a failed end leaves the command buffer invalid, its submit or execute throws
+        try { _cmdBufferPtr->optEnd(); }
+        catch(cvk::vk_result_exception const&) {}
+    }
+
+    /**
+     * ends the recording now, the end of the scope does nothing
+     * @pre the command buffer is recording
+     * @throws cvk::vk_result_exception result of `vkEndCommandBuffer()`
+     */
+    void end() { _cmdBufferPtr.release()->end(); }
+
+    /**
+     * the end of the scope does nothing, the caller ends the recording
+     */
+    void release() { std::ignore = _cmdBufferPtr.release(); }
+
+    [[nodiscard]] CmdBuffer* operator->() const { return _cmdBufferPtr.get(); }
+    [[nodiscard]] CmdBuffer& operator*() const { return *_cmdBufferPtr; }
+
+private:
+    cth::move_ptr<CmdBuffer> _cmdBufferPtr;
+
+public:
+    scoped_recording(scoped_recording const& other) = delete;
+    scoped_recording(scoped_recording&& other) noexcept = default;
+    scoped_recording& operator=(scoped_recording const& other) = delete;
+    scoped_recording& operator=(scoped_recording&& other) = delete;
+};
+
+class PrimaryCmdBuffer;
+class SecondaryCmdBuffer;
+
+using scoped_primary_recording = scoped_recording<PrimaryCmdBuffer>;
+using scoped_secondary_recording = scoped_recording<SecondaryCmdBuffer>;
 }
 
 namespace jvk::dev {
@@ -545,8 +608,6 @@ extern template class BasicCmdBuffer<cvk::SecondaryCmdBuffer>;
 
 
 namespace jvk {
-class SecondaryCmdBuffer;
-
 /**
  * primary command buffer
  * @details
@@ -582,10 +643,11 @@ public:
      * begins the recording
      * @details resets the pool and the resource states
      * @param usage `0` -> any number of submits, `VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT` -> hint: one submit
+     * @return scope, calls `optEnd()` at its end, see `scoped_recording`
      * @pre the command buffer is not pending
      * @throws cvk::vk_result_exception result of `vkResetCommandPool()` or `vkBeginCommandBuffer()`
      */
-    void begin(VkCommandBufferUsageFlags usage = 0);
+    [[nodiscard]] scoped_primary_recording begin(VkCommandBufferUsageFlags usage = 0);
 
     /**
      * executes the secondaries
@@ -659,20 +721,25 @@ public:
      * @details resets the pool and the resource states
      * @param usage `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT` -> several pending primaries execute it
      * @param heaps that the secondary inherits, see `cvk::SecondaryCmdBuffer::begin()`
+     * @return scope, calls `optEnd()` at its end, see `scoped_recording`
      * @pre no pending primary executes it
      * @throws cvk::vk_result_exception result of `vkResetCommandPool()` or `vkBeginCommandBuffer()`
      */
-    void begin(VkCommandBufferUsageFlags usage = 0, cvk::HeapInheritance const& heaps = {});
+    [[nodiscard]] scoped_secondary_recording begin(
+        VkCommandBufferUsageFlags usage = 0,
+        cvk::HeapInheritance const& heaps = {}
+    );
 
     /**
      * begins the recording inside the rendering of a primary
      * @details resets the pool and the resource states
      * @param usage see @ref begin(VkCommandBufferUsageFlags, cvk::HeapInheritance const&)
      * @param heaps that the secondary inherits, see `cvk::SecondaryCmdBuffer::begin()`
+     * @return scope, calls `optEnd()` at its end, see `scoped_recording`
      * @pre the preconditions of @ref begin(VkCommandBufferUsageFlags, cvk::HeapInheritance const&)
      * @throws cvk::vk_result_exception result of `vkResetCommandPool()` or `vkBeginCommandBuffer()`
      */
-    void begin(
+    [[nodiscard]] scoped_secondary_recording begin(
         Inheritance const&,
         VkCommandBufferUsageFlags usage = 0,
         cvk::HeapInheritance const& heaps = {}

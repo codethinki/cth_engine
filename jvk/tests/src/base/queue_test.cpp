@@ -276,10 +276,11 @@ JVK_TEST(Queue, release_transfers_an_image_to_another_family) {
 
     // written on the family of the owner
     PrimaryCmdBuffer write{core, ownerFamily, cvk::create};
-    write.begin();
-    write.assume(image, UNDEFINED);
-    image.copy(write, staging);
-    write.end();
+    {
+        auto const recording = write.begin();
+        write.assume(image, UNDEFINED);
+        image.copy(write, staging);
+    }
     core.executor().sync_wait(submit(owner, {.cmdBuffers = {write}}, nullptr));
 
     // the release half moves the image to the layout of the read
@@ -299,30 +300,31 @@ JVK_TEST(Queue, release_transfers_an_image_to_another_family) {
 
     // the acquire half on the family of the receiver, then the read
     PrimaryCmdBuffer read{core, receiverFamily, cvk::create};
-    read.begin();
-    cvk::Barrier acquire{};
-    acquire.add(
-        image,
-        cvk::ImageBarrierInfo{
-            .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
-            .dst = TRANSFER_READ,
-            .srcQueueFamilyIndex = ownerFamily,
-            .dstQueueFamilyIndex = receiverFamily,
-            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        }
-    );
-    acquire.execute(read);
-    read.assume(
-        image,
-        {
-            .layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            .scope = {TRANSFER_READ.stages, TRANSFER_READ.access}
-        }
-    );
-    image.copyTo(read, readback);
-    read.use(readback, HOST_READ);
-    read.end();
+    {
+        auto const recording = read.begin();
+        cvk::Barrier acquire{};
+        acquire.add(
+            image,
+            cvk::ImageBarrierInfo{
+                .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                .dst = TRANSFER_READ,
+                .srcQueueFamilyIndex = ownerFamily,
+                .dstQueueFamilyIndex = receiverFamily,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            }
+        );
+        acquire.execute(read);
+        read.assume(
+            image,
+            {
+                .layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .scope = {TRANSFER_READ.stages, TRANSFER_READ.access}
+            }
+        );
+        image.copyTo(read, readback);
+        read.use(readback, HOST_READ);
+    }
 
     cvk::Fence const fence{core, cvk::create};
     core.executor().sync_wait(
@@ -348,10 +350,11 @@ JVK_TEST(Queue, transfer_of_the_acquire_half_waits_and_signals) {
     Buffer<uint32_t> const readback{core, test::READBACK_CONFIG, PIXELS};
 
     PrimaryCmdBuffer write{core, ownerFamily, cvk::create};
-    write.begin();
-    write.assume(image, UNDEFINED);
-    image.copy(write, staging);
-    write.end();
+    {
+        auto const recording = write.begin();
+        write.assume(image, UNDEFINED);
+        image.copy(write, staging);
+    }
     auto const& executor = core.executor();
     executor.sync_wait(submit(owner, {.cmdBuffers = {write}}, nullptr));
 
@@ -388,17 +391,18 @@ JVK_TEST(Queue, transfer_of_the_acquire_half_waits_and_signals) {
     EXPECT_EQ(transferred.semaphore->submittedValue(), transferred.value);
 
     PrimaryCmdBuffer read{core, receiverFamily, cvk::create};
-    read.begin();
-    read.assume(
-        image,
-        {
-            .layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            .scope = {TRANSFER_READ.stages, TRANSFER_READ.access}
-        }
-    );
-    image.copyTo(read, readback);
-    read.use(readback, HOST_READ);
-    read.end();
+    {
+        auto const recording = read.begin();
+        read.assume(
+            image,
+            {
+                .layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .scope = {TRANSFER_READ.stages, TRANSFER_READ.access}
+            }
+        );
+        image.copyTo(read, readback);
+        read.use(readback, HOST_READ);
+    }
 
     cvk::Fence const fence{core, cvk::create};
     executor.sync_wait(submit(receiver, {.cmdBuffers = {read}, .waits = {acquired}}, &fence));
@@ -427,10 +431,11 @@ JVK_TEST(Queue, several_releases_in_a_row) {
     }
 
     PrimaryCmdBuffer write{core, ownerFamily, cvk::create};
-    write.begin();
-    for(auto const& buffer : buffers)
-        buffer.copy(write, staging);
-    write.end();
+    {
+        auto const recording = write.begin();
+        for(auto const& buffer : buffers)
+            buffer.copy(write, staging);
+    }
     core.executor().sync_wait(submit(owner, {.cmdBuffers = {write}}, nullptr));
 
     // one release per buffer, each signals the next value of the counter
@@ -454,25 +459,29 @@ JVK_TEST(Queue, several_releases_in_a_row) {
 
     // the wait for the last value covers the earlier releases
     PrimaryCmdBuffer read{core, receiverFamily, cvk::create};
-    read.begin();
-    cvk::Barrier acquire{};
-    for(auto const& buffer : buffers)
-        acquire.add(
-            buffer,
-            cvk::BufferBarrierInfo{
-                .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
-                .dst = TRANSFER_READ,
-                .srcQueueFamilyIndex = ownerFamily,
-                .dstQueueFamilyIndex = receiverFamily,
-            }
-        );
-    acquire.execute(read);
-    for(size_t i = 0; i < RELEASES; ++i) {
-        read.assume(buffers[i], BufferState{.scope = {TRANSFER_READ.stages, TRANSFER_READ.access}});
-        readbacks[i].copy(read, buffers[i]);
-        read.use(readbacks[i], HOST_READ);
+    {
+        auto const recording = read.begin();
+        cvk::Barrier acquire{};
+        for(auto const& buffer : buffers)
+            acquire.add(
+                buffer,
+                cvk::BufferBarrierInfo{
+                    .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                    .dst = TRANSFER_READ,
+                    .srcQueueFamilyIndex = ownerFamily,
+                    .dstQueueFamilyIndex = receiverFamily,
+                }
+            );
+        acquire.execute(read);
+        for(size_t i = 0; i < RELEASES; ++i) {
+            read.assume(
+                buffers[i],
+                BufferState{.scope = {TRANSFER_READ.stages, TRANSFER_READ.access}}
+            );
+            readbacks[i].copy(read, buffers[i]);
+            read.use(readbacks[i], HOST_READ);
+        }
     }
-    read.end();
 
     cvk::Fence const fence{core, cvk::create};
     core.executor().sync_wait(
@@ -571,19 +580,20 @@ JVK_TEST(Queue, present_after_the_submit_of_the_present_semaphore) {
 
         // the command buffer of the present before is free once the gpu reached its value
         static_cast<cvk::TimelineSemaphore const&>(presented).wait(value - 1);
-        cmd.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
-        cvk::Barrier barrier{};
-        barrier.add(
-            swapchain.image(*imageIdxOpt),
-            cvk::ImageBarrierInfo{
-                .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
-                .dst = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
-                .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            }
-        );
-        barrier.execute(cmd);
-        cmd.end();
+        {
+            auto const recording = cmd.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+            cvk::Barrier barrier{};
+            barrier.add(
+                swapchain.image(*imageIdxOpt),
+                cvk::ImageBarrierInfo{
+                    .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                    .dst = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                    .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                }
+            );
+            barrier.execute(cmd);
+        }
 
         // the submit signals the present semaphore, the present follows in its own job
         executor.sync_wait(

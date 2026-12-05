@@ -21,6 +21,7 @@
 #include <memory>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -155,7 +156,7 @@ namespace {
      */
     void host_signal(cvk::TimelineSemaphore& semaphore, uint64_t value) {
         while(semaphore.value() < value)
-            [[maybe_unused]] auto const signaled = semaphore.signal();
+            std::ignore = semaphore.signal();
     }
 }
 

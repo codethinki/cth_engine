@@ -14,6 +14,7 @@
 #include <array>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 
 
@@ -54,7 +55,8 @@ Presenter::~Presenter() {
 }
 
 cth::co::executor_task<std::optional<Presenter::AcquiredImage>> Presenter::acquire() {
-    if(auto const error = takeError(); error != nullptr)
+    auto const error = takeError();
+    if(error != nullptr)
         std::rethrow_exception(error);
 
     for(;;) {
@@ -87,12 +89,15 @@ cth::co::executor_task<std::optional<Presenter::AcquiredImage>> Presenter::acqui
         }
 
         auto tried = co_await tryInStrand();
-        if(auto* const imagePtr = std::get_if<AcquiredImage>(&tried))
+        auto* const imagePtr = std::get_if<AcquiredImage>(&tried);
+        if(imagePtr != nullptr)
             co_return std::move(*imagePtr);
 
-        if(auto const* const readyPtr = std::get_if<SemaphoreSubmitInfo>(&tried))
+        auto const* const readyPtr = std::get_if<SemaphoreSubmitInfo>(&tried);
+        auto const* const fallbackPtr = std::get_if<Fallback>(&tried);
+        if(readyPtr != nullptr)
             co_await readyPtr->semaphore->wait(readyPtr->value);
-        else if(auto const* const fallbackPtr = std::get_if<Fallback>(&tried)) {
+        else if(fallbackPtr != nullptr) {
             auto imageOpt = co_await fallback(*fallbackPtr);
             if(imageOpt.has_value())
                 co_return std::move(imageOpt);
@@ -106,7 +111,7 @@ cth::co::executor_task<void> Presenter::present(AcquiredImage image) {
     auto const acquireNumber = image.acquireNumber();
     auto const* const semaphorePtr = image.acquireSemaphore();
     // the present hands the image back
-    static_cast<void>(image._presenter.release());
+    std::ignore = image._presenter.release();
 
     // the images acquired before first: the presents follow the acquire order
     co_await _handedBack.wait(acquireNumber - 1);
@@ -169,7 +174,7 @@ void Presenter::drop(AcquiredImage image) {
     debug_check_image(*this, image);
     auto const ready = image.ready();
     auto const [imageIdx, acquireNumber, wait] = image._presenter.get_deleter();
-    static_cast<void>(image._presenter.release());
+    std::ignore = image._presenter.release();
 
     spare(imageIdx, acquireNumber, wait, ready);
 }
@@ -182,12 +187,16 @@ bool Presenter::finished() const {
         if(_handedBack.value() != _acquires || _unenqueuedPresents != 0)
             return false;
 
-        for(auto const& reuse : _reuses)
-            if(auto const* const readyPtr = std::get_if<SemaphoreSubmitInfo>(&reuse))
+        for(auto const& reuse : _reuses) {
+            auto const* const readyPtr = std::get_if<SemaphoreSubmitInfo>(&reuse);
+            if(readyPtr != nullptr)
                 readyPoints.push_back(*readyPtr);
-        for(auto const& spare : _spares)
-            if(auto const* const readyPtr = std::get_if<SemaphoreSubmitInfo>(&spare.wait))
+        }
+        for(auto const& spare : _spares) {
+            auto const* const readyPtr = std::get_if<SemaphoreSubmitInfo>(&spare.wait);
+            if(readyPtr != nullptr)
                 readyPoints.push_back(*readyPtr);
+        }
     }
 
     // no vulkan call behind the mutex
@@ -320,7 +329,8 @@ std::optional<size_t> Presenter::recycle() {
     // no vulkan call behind the mutex, only the recycle frees a presented or dropped semaphore
     std::vector<uint32_t> signaledIndices{};
     auto const reached = [&](reuse_t const& reuse) {
-        if(auto const* const presentedPtr = std::get_if<Presented>(&reuse)) {
+        auto const* const presentedPtr = std::get_if<Presented>(&reuse);
+        if(presentedPtr != nullptr) {
             auto const imageIdx = presentedPtr->imageIdx;
             if(!pendingFences[imageIdx])
                 return true;
@@ -329,7 +339,8 @@ std::optional<size_t> Presenter::recycle() {
             signaledIndices.push_back(imageIdx);
             return true;
         }
-        if(auto const* const readyPtr = std::get_if<SemaphoreSubmitInfo>(&reuse))
+        auto const* const readyPtr = std::get_if<SemaphoreSubmitInfo>(&reuse);
+        if(readyPtr != nullptr)
             return readyPtr->semaphore->gpuValue() >= readyPtr->value;
         return false;
     };
@@ -355,7 +366,8 @@ std::optional<size_t> Presenter::recycle() {
 
 size_t Presenter::awaitPresentFence() {
     for(;;) {
-        if(auto const semaphoreIdxOpt = recycle(); semaphoreIdxOpt.has_value())
+        auto const semaphoreIdxOpt = recycle();
+        if(semaphoreIdxOpt.has_value())
             return *semaphoreIdxOpt;
 
         uint32_t imageIdx = 0;
@@ -438,9 +450,11 @@ void Presenter::spare(
 ) {
     std::scoped_lock const lock{_mutex};
     // the ready point frees the acquire semaphore once reached, the spare waits for it instead
-    if(readyOpt.has_value())
-        if(auto const* const semaphorePtr = acquireSemaphore(wait))
+    if(readyOpt.has_value()) {
+        auto const* const semaphorePtr = acquireSemaphore(wait);
+        if(semaphorePtr != nullptr)
             _reuses[semaphoreIdx(*semaphorePtr)] = *readyOpt;
+    }
 
     _spares.push_back(
         Spare{.imageIdx = imageIdx, .wait = readyOpt.has_value() ? wait_t{*readyOpt} : wait}

@@ -30,6 +30,7 @@
 #include <optional>
 #include <semaphore>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -380,7 +381,8 @@ namespace {
      * presents, then reports a lost surface for every swapchain
      */
     VKAPI_ATTR VkResult VKAPI_CALL lost_present(VkQueue queue, VkPresentInfoKHR const* info) {
-        if(auto const result = realQueuePresent(queue, info); result < 0)
+        auto const result = realQueuePresent(queue, info);
+        if(result < 0)
             return result;
         if(info->pResults != nullptr)
             for(uint32_t i = 0; i < info->swapchainCount; ++i)
@@ -905,7 +907,7 @@ JVK_TEST(Surface, failed_present_arrives_at_the_next_acquire_and_not_at_next_fra
     auto& stage = frame.stage(0);
     // the acquire rethrows the error of the present before
     try {
-        [[maybe_unused]] auto const image = acquire(core, frame, surface, stage);
+        std::ignore = acquire(core, frame, surface, stage);
         ADD_FAILURE() << "the acquire must rethrow the error of the present";
     }
     catch(cvk::vk_result_exception const& e) { EXPECT_EQ(e.vkResult(), VK_ERROR_SURFACE_LOST_KHR); }

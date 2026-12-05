@@ -135,23 +135,25 @@ public:
     // returns the jvk SemaphoreSubmitInfo: it keeps the counter for Semaphore::submitted(), it
     // converts to the cvk one
     /**
-     * transfers the queue family ownership of resources in the strand: release or acquire halves
+     * transfers the queue family ownership of resources in the strand: release or acquire
+     *  operations
      * @details
      * - records the barriers into a transfer command buffer of the family of the queue, submits it
      * - the submit waits for the waits, signals the next value of the transfer counter and the
      *   binary signals, `Semaphore::markSubmitted()` marks the counter
      * - reuses the command buffers whose value the counter reached
-     * @param barriers the release or the acquire halves of the ownership transfers, for the family
-     *  of the queue
-     * @param waits of the submit, e.g. the submit of the release halves before acquire halves
+     * @param barriers the release or the acquire operations of the ownership transfers, for the
+     *  family of the queue
+     * @param waits of the submit, e.g. the submit of the release operations before the acquire
+     *  operations
      * @param binarySignals of the submit, e.g. the present semaphores of the transferred images
      * @return wait for the transfer counter, stages `VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT`, the
      *  receiver can narrow them
-     * @pre release halves: after the last use of the resources on this queue, the receiver records
-     *  the acquire halves and waits for the returned value
-     * @pre acquire halves: the waits cover the submit of their release halves
+     * @pre release operations: after the last use of the resources on this queue, the receiver
+     *  records the acquire operations and waits for the returned value
+     * @pre acquire operations: the waits cover the submit of their release operations
      * @pre the waits and the binary signals live until the end of the task, unchanged
-     * @throws cvk::vk_result_exception result of `vkQueueSubmit2()`
+     * @throws cvk::vk_result_exception result of `vkEndCommandBuffer()` or `vkQueueSubmit2()`
      * @throws cvk::vk_result_exception result of `vkCreateCommandPool()` or `vkAllocateCommandBuffers()`
      */
     [[nodiscard]] cth::co::executor_task<SemaphoreSubmitInfo> transfer(

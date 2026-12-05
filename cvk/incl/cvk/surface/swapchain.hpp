@@ -259,7 +259,7 @@ private:
         explicit ReleasingImage(Image image) : image{std::move(image)} {}
         ~ReleasingImage() {
             if(image.created())
-                static_cast<void>(image.release());
+                std::ignore = image.release();
         }
 
         Image image;

@@ -10,6 +10,7 @@
 #include <concepts>
 #include <cstdint>
 #include <span>
+#include <tuple>
 
 
 namespace cvk {
@@ -89,11 +90,7 @@ namespace {
      * @param[out] data
      */
     void void_query(uint32_t elementCount, uint32_t* count, int* data) {
-        [[maybe_unused]] auto const result = query(
-            std::span{ELEMENTS}.first(elementCount),
-            count,
-            data
-        );
+        std::ignore = query(std::span{ELEMENTS}.first(elementCount), count, data);
     }
 }
 
@@ -118,11 +115,7 @@ CVK_TEST(enumerate, incomplete_in_every_attempt_throws) {
     uint32_t calls = 0;
 
     try {
-        [[maybe_unused]] auto const elements = dev::enumerate(
-            "fake elements",
-            always_incomplete,
-            &calls
-        );
+        std::ignore = dev::enumerate("fake elements", always_incomplete, &calls);
         ADD_FAILURE() << "no throw";
     }
     catch(vk_result_exception const& exception) {
@@ -145,12 +138,7 @@ CVK_TEST(enumerate, error_throws_the_result) {
     for(uint32_t const failingCall : {0u, 1u}) {
         uint32_t calls = 0;
         try {
-            [[maybe_unused]] auto const elements = dev::enumerate(
-                "fake elements",
-                failing,
-                failingCall,
-                &calls
-            );
+            std::ignore = dev::enumerate("fake elements", failing, failingCall, &calls);
             ADD_FAILURE() << "no throw at call " << failingCall;
         }
         catch(vk_result_exception const& exception) {

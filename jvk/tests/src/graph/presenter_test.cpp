@@ -26,6 +26,7 @@
 #include <ranges>
 #include <semaphore>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -95,7 +96,8 @@ namespace {
     ) {
         if(gatePtr != nullptr)
             info.waits.push_back({.semaphore = *gatePtr, .value = 1});
-        if(auto const* const semaphorePtr = acquire_semaphore(image))
+        auto const* const semaphorePtr = acquire_semaphore(image);
+        if(semaphorePtr != nullptr)
             info.binaryWaits.emplace_back(*semaphorePtr);
         else
             info.waits.push_back(std::get<SemaphoreSubmitInfo>(image.wait()));
@@ -120,19 +122,20 @@ namespace {
          */
         void transition(Presenter::AcquiredImage const& image, Semaphore const* gatePtr = nullptr) {
             auto& cmd = cmds.emplace_back(*core, queue->vk().familyIndex(), cvk::create);
-            cmd.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
-            cvk::Barrier barrier{};
-            barrier.add(
-                image.image(),
-                cvk::ImageBarrierInfo{
-                    .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
-                    .dst = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
-                    .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                }
-            );
-            barrier.execute(cmd);
-            cmd.end();
+            {
+                auto const recording = cmd.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+                cvk::Barrier barrier{};
+                barrier.add(
+                    image.image(),
+                    cvk::ImageBarrierInfo{
+                        .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                        .dst = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                        .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    }
+                );
+                barrier.execute(cmd);
+            }
 
             SubmitInfo info{
                 .cmdBuffers = {cmd},
@@ -196,7 +199,8 @@ namespace {
      */
     template<VkResult Result>
     VKAPI_ATTR VkResult VKAPI_CALL failing_present(VkQueue queue, VkPresentInfoKHR const* info) {
-        if(auto const result = realQueuePresent(queue, info); result < 0)
+        auto const result = realQueuePresent(queue, info);
+        if(result < 0)
             return result;
         if(info->pResults != nullptr)
             for(uint32_t i = 0; i < info->swapchainCount; ++i)
@@ -646,7 +650,7 @@ JVK_TEST(Presenter, failed_present_arrives_once_at_the_next_acquire) {
     }
 
     try {
-        [[maybe_unused]] auto const imageOpt = acquire(core, presenter);
+        std::ignore = acquire(core, presenter);
         ADD_FAILURE() << "the acquire must rethrow the failure of the present";
     }
     catch(cvk::vk_result_exception const& e) { EXPECT_EQ(e.vkResult(), VK_ERROR_SURFACE_LOST_KHR); }
@@ -677,7 +681,7 @@ JVK_TEST(Presenter, present_without_an_enqueue_leaves_no_fence_pending) {
     }
 
     try {
-        [[maybe_unused]] auto const imageOpt = acquire(core, presenter);
+        std::ignore = acquire(core, presenter);
         ADD_FAILURE() << "the acquire must rethrow the failure of the present";
     }
     catch(cvk::vk_result_exception const& e) {

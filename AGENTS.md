@@ -59,8 +59,7 @@ ctest --test-dir out/build/gcc_release --output-on-failure
 - `VCPKG_ROOT` must point at vcpkg.
 - `glslc` and the validation layers come from the Vulkan SDK (Windows) or the system packages (Linux), not from
   vcpkg.
-- `doxygen` in the repository root checks the docs (`Doxyfile`, output in `out/doxygen`). A change adds no doxygen
-  warning.
+- `doxygen` in the repository root checks the docs (`Doxyfile`, output in `out/doxygen`). It gives no warning.
 
 ## Code style
 
@@ -120,6 +119,8 @@ The CLion code style of the project (`.idea/codeStyles/Project.xml`) is the refe
 - Mark every function `constexpr` that can run at compile time, also when nothing uses it there yet.
   A handle owner cannot exist at compile time: its lifecycle is not `constexpr`.
 - Put `[[nodiscard]]` on every function that returns a value the caller must use.
+- Drop a result with `std::ignore = f();`, never with a cast to `void` or an unused local. Once MSVC has the C++26
+  placeholder `_` (P2169): `auto _ = f();`.
 - Put `explicit` on constructors with one parameter and on tag constructors.
 - Use `auto const` for locals that do not change.
 - Initialize aggregates with designated initializers. Vulkan structs always get `.sType` and `.pNext`.

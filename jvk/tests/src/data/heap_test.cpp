@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <optional>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -158,8 +159,7 @@ JVK_TEST(ResourceHeap, a_full_area_throws) {
     auto const only = core.resourceHeap().insert(cvk::SampledImageDescriptor{texture});
 
     EXPECT_THROW(
-        [[maybe_unused]]
-        auto const full = core.resourceHeap().insert(cvk::SampledImageDescriptor{texture}),
+        std::ignore = core.resourceHeap().insert(cvk::SampledImageDescriptor{texture}),
         jvk_exception
     );
 }
@@ -345,11 +345,7 @@ JVK_TEST(SamplerHeap, the_cell_lives_until_the_last_handle) {
 
     first.reset();
     // the copy keeps the only cell
-    EXPECT_THROW(
-        [[maybe_unused]]
-        auto const full = heap.insert(nearest),
-        jvk_exception
-    );
+    EXPECT_THROW(std::ignore = heap.insert(nearest), jvk_exception);
 
     copy.reset();
     auto const other = heap.insert(nearest);
@@ -372,11 +368,7 @@ JVK_TEST(SamplerHeap, a_retained_sampler_keeps_its_cell_until_the_gpu_finished) 
     }
     gate.markSubmitted(1);
     core.executor().sync_wait(await_submitted(stage));
-    EXPECT_THROW(
-        [[maybe_unused]]
-        auto const full = heap.insert(nearest),
-        jvk_exception
-    );
+    EXPECT_THROW(std::ignore = heap.insert(nearest), jvk_exception);
 
     host_signal(gate, 1);
     wait(core, stage);
@@ -384,7 +376,7 @@ JVK_TEST(SamplerHeap, a_retained_sampler_keeps_its_cell_until_the_gpu_finished) 
     bool inserted = false;
     while(!inserted && std::chrono::steady_clock::now() < deadline) {
         try {
-            [[maybe_unused]] auto const sampler = heap.insert(nearest);
+            std::ignore = heap.insert(nearest);
             inserted = true;
         }
         catch(jvk_exception const&) { std::this_thread::sleep_for(std::chrono::milliseconds{1}); }
@@ -414,23 +406,24 @@ JVK_TEST(CmdBuffer, use_of_a_handle_tracks_the_layout_of_its_type_on_the_mip_lev
     auto const input = heap.insert(cvk::InputAttachmentDescriptor{.image = image, .view = view(2)});
 
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
-    primary.begin();
-    primary.use(sampled, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
-    primary.use(
-        storage,
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
-    );
-    primary.use(input);
+    {
+        auto const recording = primary.begin();
+        primary.use(sampled, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+        primary.use(
+            storage,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+        );
+        primary.use(input);
 
-    auto const& states = primary.states();
-    EXPECT_EQ(states.last(image, 0)->layout, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL);
-    EXPECT_EQ(states.last(image, 0)->scope.access, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    EXPECT_EQ(states.last(image, 1)->layout, VK_IMAGE_LAYOUT_GENERAL);
-    EXPECT_EQ(states.last(image, 1)->scope.stages, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-    EXPECT_EQ(states.last(image, 2)->layout, VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR);
-    EXPECT_EQ(states.last(image, 2)->scope.access, VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);
-    primary.end();
+        auto const& states = primary.states();
+        EXPECT_EQ(states.last(image, 0)->layout, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL);
+        EXPECT_EQ(states.last(image, 0)->scope.access, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        EXPECT_EQ(states.last(image, 1)->layout, VK_IMAGE_LAYOUT_GENERAL);
+        EXPECT_EQ(states.last(image, 1)->scope.stages, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+        EXPECT_EQ(states.last(image, 2)->layout, VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR);
+        EXPECT_EQ(states.last(image, 2)->scope.access, VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);
+    }
 }
 
 namespace {
@@ -532,9 +525,9 @@ JVK_TEST(StageGraph, a_secondary_inherits_the_heaps) {
     {
         auto const primary = stage.begin();
         copy.upload(*primary);
-        auto& secondary = stage.beginSecondary(0);
-        copy.dispatch(secondary);
-        primary->execute(secondary);
+        auto const secondary = stage.beginSecondary(0);
+        copy.dispatch(*secondary);
+        primary->execute(*secondary);
         copy.read(*primary);
     }
     wait(core, stage);

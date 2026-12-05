@@ -385,9 +385,10 @@ PrimaryCmdBuffer::PrimaryCmdBuffer(
 ) :
     PrimaryCmdBuffer{core, queueFamilyIndex} { create(); }
 
-void PrimaryCmdBuffer::begin(VkCommandBufferUsageFlags usage) {
+scoped_primary_recording PrimaryCmdBuffer::begin(VkCommandBufferUsageFlags usage) {
     reset();
     _cmdBuffer.begin(usage);
+    return scoped_primary_recording{*this};
 }
 
 void PrimaryCmdBuffer::execute(std::span<cth::ref_wrapper<SecondaryCmdBuffer> const> secondaries) {
@@ -429,17 +430,22 @@ SecondaryCmdBuffer::SecondaryCmdBuffer(
 ) :
     SecondaryCmdBuffer{core, queueFamilyIndex} { create(); }
 
-void SecondaryCmdBuffer::begin(VkCommandBufferUsageFlags usage, cvk::HeapInheritance const& heaps) {
+scoped_secondary_recording SecondaryCmdBuffer::begin(
+    VkCommandBufferUsageFlags usage,
+    cvk::HeapInheritance const& heaps
+) {
     reset();
     _cmdBuffer.begin(usage, heaps);
+    return scoped_secondary_recording{*this};
 }
 
-void SecondaryCmdBuffer::begin(
+scoped_secondary_recording SecondaryCmdBuffer::begin(
     Inheritance const& inheritance,
     VkCommandBufferUsageFlags usage,
     cvk::HeapInheritance const& heaps
 ) {
     reset();
     _cmdBuffer.begin(inheritance, usage, heaps);
+    return scoped_secondary_recording{*this};
 }
 }

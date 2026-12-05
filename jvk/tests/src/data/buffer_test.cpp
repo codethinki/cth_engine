@@ -31,11 +31,12 @@ JVK_TEST(Buffer, copies_record_their_accesses) {
     Buffer<uint32_t> const readback{context.core, READBACK_CONFIG, VALUES.size()};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    device.copy(primary, staging);
-    readback.copy(primary, device);
-    primary.use(readback, HOST_READ);
-    primary.end();
+    {
+        auto const recording = primary.begin();
+        device.copy(primary, staging);
+        readback.copy(primary, device);
+        primary.use(readback, HOST_READ);
+    }
 
     EXPECT_EQ(primary.states().first(device)->scope.access, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     EXPECT_EQ(primary.states().last(device)->scope.access, VK_ACCESS_2_TRANSFER_READ_BIT);

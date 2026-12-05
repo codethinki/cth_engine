@@ -17,6 +17,26 @@ class BaseBuffer;
 class Image;
 }
 
+namespace jvk::dev {
+/** `src` of an acquire operation: chains with the wait of its submit for the release */
+constexpr cvk::BarrierScope ACQUIRE_SRC{.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+
+/**
+ * sets the queue families of a queue family ownership transfer
+ * @tparam Barrier `cvk::ImageBarrierInfo` or `cvk::BufferBarrierInfo`
+ */
+template<class Barrier>
+[[nodiscard]] constexpr Barrier transfer(
+    Barrier barrier,
+    cvk::queue_family_index_t lastFamily,
+    cvk::queue_family_index_t family
+) {
+    barrier.srcQueueFamilyIndex = lastFamily;
+    barrier.dstQueueFamilyIndex = family;
+    return barrier;
+}
+}
+
 namespace jvk {
 /**
  * state of one mip level after an access
@@ -52,6 +72,56 @@ struct ImageState {
             .firstMipLevel = mipLevel,
             .mipLevels = 1,
         };
+    }
+
+    /**
+     * barrier from `VK_IMAGE_LAYOUT_UNDEFINED` to this state, for one mip level
+     * @details `src` waits for the stages of this state, no access: like `cvk::layout_transition()`
+     * @param mipLevel of the barrier
+     */
+    [[nodiscard]] constexpr cvk::ImageBarrierInfo fromUndefined(uint32_t mipLevel) const {
+        ImageState const undefined{
+            .layout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .scope = {.stages = scope.stages},
+        };
+        return undefined.barrierTo(*this, false, mipLevel);
+    }
+
+    /**
+     * the release operation of a queue family ownership transfer from this state
+     * @details transitions to the layout of `first`, like the matching `acquire()`
+     * @param first state of the first use after the transfer
+     * @param lastFamily queue family of this state
+     * @param family queue family of `first`
+     * @param mipLevel of the barrier
+     */
+    [[nodiscard]] constexpr cvk::ImageBarrierInfo release(
+        ImageState const& first,
+        cvk::queue_family_index_t lastFamily,
+        cvk::queue_family_index_t family,
+        uint32_t mipLevel
+    ) const {
+        ImageState const released{.layout = first.layout, .scope = {}};
+        return dev::transfer(barrierTo(released, false, mipLevel), lastFamily, family);
+    }
+
+    /**
+     * the acquire operation of a queue family ownership transfer to this state
+     * @details transitions from the layout of `last`, like the matching `release()`
+     * @details `src` is `dev::ACQUIRE_SRC`
+     * @param last state of the last use before the transfer
+     * @param lastFamily queue family of `last`
+     * @param family queue family of this state
+     * @param mipLevel of the barrier
+     */
+    [[nodiscard]] constexpr cvk::ImageBarrierInfo acquire(
+        ImageState const& last,
+        cvk::queue_family_index_t lastFamily,
+        cvk::queue_family_index_t family,
+        uint32_t mipLevel
+    ) const {
+        ImageState const released{.layout = last.layout, .scope = dev::ACQUIRE_SRC};
+        return dev::transfer(released.barrierTo(*this, false, mipLevel), lastFamily, family);
     }
 };
 
@@ -95,6 +165,32 @@ struct BufferState {
      */
     [[nodiscard]] constexpr cvk::BufferBarrierInfo barrierTo(BufferState const& next) const {
         return cvk::BufferBarrierInfo{.src = scope.srcScope(), .dst = next.scope};
+    }
+
+    /**
+     * the release operation of a queue family ownership transfer from this state
+     * @param lastFamily queue family of this state
+     * @param family queue family of the first use after the transfer
+     */
+    [[nodiscard]] constexpr cvk::BufferBarrierInfo release(
+        cvk::queue_family_index_t lastFamily,
+        cvk::queue_family_index_t family
+    ) const {
+        return dev::transfer(barrierTo(BufferState{.scope = {}}), lastFamily, family);
+    }
+
+    /**
+     * the acquire operation of a queue family ownership transfer to this state
+     * @details `src` is `dev::ACQUIRE_SRC`
+     * @param lastFamily queue family of the last use before the transfer
+     * @param family queue family of this state
+     */
+    [[nodiscard]] constexpr cvk::BufferBarrierInfo acquire(
+        cvk::queue_family_index_t lastFamily,
+        cvk::queue_family_index_t family
+    ) const {
+        BufferState const released{.scope = dev::ACQUIRE_SRC};
+        return dev::transfer(released.barrierTo(*this), lastFamily, family);
     }
 };
 
