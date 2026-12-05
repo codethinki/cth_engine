@@ -334,11 +334,11 @@ public:
      * begins the secondary command buffer of the frame slot
      * @details inherits the heaps of the primary, see `StageSlot::heaps`
      * @param inheritanceOpt `std::nullopt` -> for use outside of a rendering
-     * @return the secondary
+     * @return scope, calls `optEnd()` at its end, see `scoped_recording`
      * @pre the preconditions of `secondary()`
      * @attention not thread safe for one `secondaryIdx`
      */
-    SecondaryCmdBuffer& beginSecondary(
+    [[nodiscard]] scoped_secondary_recording beginSecondary(
         size_t secondaryIdx,
         std::optional<Inheritance> const& inheritanceOpt = std::nullopt
     );

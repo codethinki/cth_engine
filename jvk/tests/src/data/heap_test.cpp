@@ -414,23 +414,24 @@ JVK_TEST(CmdBuffer, use_of_a_handle_tracks_the_layout_of_its_type_on_the_mip_lev
     auto const input = heap.insert(cvk::InputAttachmentDescriptor{.image = image, .view = view(2)});
 
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
-    primary.begin();
-    primary.use(sampled, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
-    primary.use(
-        storage,
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
-    );
-    primary.use(input);
+    {
+        auto const recording = primary.begin();
+        primary.use(sampled, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+        primary.use(
+            storage,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+        );
+        primary.use(input);
 
-    auto const& states = primary.states();
-    EXPECT_EQ(states.last(image, 0)->layout, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL);
-    EXPECT_EQ(states.last(image, 0)->scope.access, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    EXPECT_EQ(states.last(image, 1)->layout, VK_IMAGE_LAYOUT_GENERAL);
-    EXPECT_EQ(states.last(image, 1)->scope.stages, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-    EXPECT_EQ(states.last(image, 2)->layout, VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR);
-    EXPECT_EQ(states.last(image, 2)->scope.access, VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);
-    primary.end();
+        auto const& states = primary.states();
+        EXPECT_EQ(states.last(image, 0)->layout, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL);
+        EXPECT_EQ(states.last(image, 0)->scope.access, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        EXPECT_EQ(states.last(image, 1)->layout, VK_IMAGE_LAYOUT_GENERAL);
+        EXPECT_EQ(states.last(image, 1)->scope.stages, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+        EXPECT_EQ(states.last(image, 2)->layout, VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR);
+        EXPECT_EQ(states.last(image, 2)->scope.access, VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);
+    }
 }
 
 namespace {
@@ -532,9 +533,9 @@ JVK_TEST(StageGraph, a_secondary_inherits_the_heaps) {
     {
         auto const primary = stage.begin();
         copy.upload(*primary);
-        auto& secondary = stage.beginSecondary(0);
-        copy.dispatch(secondary);
-        primary->execute(secondary);
+        auto const secondary = stage.beginSecondary(0);
+        copy.dispatch(*secondary);
+        primary->execute(*secondary);
         copy.read(*primary);
     }
     wait(core, stage);

@@ -75,9 +75,10 @@ cth::co::executor_task<SemaphoreSubmitInfo> Queue::transfer(
     auto& transferCmd = freeTransferCmd();
     auto& cmd = transferCmd.cmd;
 
-    cmd.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
-    barriers.execute(cmd);
-    cmd.end();
+    {
+        auto const recording = cmd.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        barriers.execute(cmd);
+    }
 
     SemaphoreSubmitInfo const signal{.semaphore = _transferred, .value = _transferred.next()};
     auto& info = _transferInfo;

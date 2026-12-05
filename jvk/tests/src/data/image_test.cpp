@@ -36,13 +36,17 @@ JVK_TEST(Image, blit_mip_levels_records_its_accesses) {
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
     auto const lastLevel = image.mipLevels() - 1;
 
-    primary.begin();
-    primary.assume(image, {.layout = VK_IMAGE_LAYOUT_UNDEFINED, .scope = {}});
-    image.copy(primary, staging);
-    image.blitMipLevels(primary);
-    readback.copy(primary, image, 0, lastLevel);
-    primary.use(readback, BufferAccess{VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT});
-    primary.end();
+    {
+        auto const recording = primary.begin();
+        primary.assume(image, {.layout = VK_IMAGE_LAYOUT_UNDEFINED, .scope = {}});
+        image.copy(primary, staging);
+        image.blitMipLevels(primary);
+        readback.copy(primary, image, 0, lastLevel);
+        primary.use(
+            readback,
+            BufferAccess{VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT}
+        );
+    }
 
     for(uint32_t level = 0; level < image.mipLevels(); ++level) {
         auto const last = primary.states().last(image, level);

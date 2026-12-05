@@ -121,19 +121,20 @@ namespace {
          */
         void transition(Presenter::AcquiredImage const& image, Semaphore const* gatePtr = nullptr) {
             auto& cmd = cmds.emplace_back(*core, queue->vk().familyIndex(), cvk::create);
-            cmd.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
-            cvk::Barrier barrier{};
-            barrier.add(
-                image.image(),
-                cvk::ImageBarrierInfo{
-                    .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
-                    .dst = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
-                    .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                }
-            );
-            barrier.execute(cmd);
-            cmd.end();
+            {
+                auto const recording = cmd.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+                cvk::Barrier barrier{};
+                barrier.add(
+                    image.image(),
+                    cvk::ImageBarrierInfo{
+                        .src = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                        .dst = {.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                        .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    }
+                );
+                barrier.execute(cmd);
+            }
 
             SubmitInfo info{
                 .cmdBuffers = {cmd},

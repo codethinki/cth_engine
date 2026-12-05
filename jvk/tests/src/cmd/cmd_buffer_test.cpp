@@ -14,6 +14,7 @@
 #include "cvk/data/img/image_view.hpp"
 #include "cvk/render/sync/barrier.hpp"
 #include "cvk/render/sync/fence.hpp"
+#include "cvk/utility/vk_exceptions.hpp"
 
 #include <concepts>
 #include <cstdint>
@@ -38,6 +39,18 @@ namespace {
     constexpr VkRect2D AREA{.offset = {0, 0}, .extent = EXTENT};
 
     struct test_exception {};
+
+    /** the `vkEndCommandBuffer()` of the device table before `failing_end()` */
+    PFN_vkEndCommandBuffer realEndCommandBuffer = nullptr;
+
+    /**
+     * ends the command buffer, then reports out of memory: a failed end without an invalid buffer
+     */
+    VKAPI_ATTR VkResult VKAPI_CALL failing_end(VkCommandBuffer vkBuffer) {
+        static_cast<void>(realEndCommandBuffer(vkBuffer));
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+
     constexpr size_t PIXELS = size_t{EXTENT.width} * EXTENT.height;
 
     constexpr cvk::Image::Config IMAGE_CONFIG{
@@ -173,20 +186,21 @@ JVK_TEST(CmdBuffer, use_of_several_resources_records_their_barriers) {
         VK_ACCESS_2_TRANSFER_WRITE_BIT
     };
 
-    primary.begin();
-    primary.assume(image, UNDEFINED);
-    primary.assume(
-        readback,
-        BufferState{.scope = {.stages = HOST_READ.stages, .access = HOST_READ.access}}
-    );
+    {
+        auto const recording = primary.begin();
+        primary.assume(image, UNDEFINED);
+        primary.assume(
+            readback,
+            BufferState{.scope = {.stages = HOST_READ.stages, .access = HOST_READ.access}}
+        );
 
-    // the untracked cvk commands rely on the barriers of the use
-    primary.use(image, TRANSFER_DST, staging, TRANSFER_READ);
-    image.cvk::Image::copy(primary, staging);
-    primary.use(image, TRANSFER_SRC, readback, TRANSFER_WRITE);
-    image.cvk::Image::copyTo(primary, readback);
-    primary.use(readback, HOST_READ);
-    primary.end();
+        // the untracked cvk commands rely on the barriers of the use
+        primary.use(image, TRANSFER_DST, staging, TRANSFER_READ);
+        image.cvk::Image::copy(primary, staging);
+        primary.use(image, TRANSFER_SRC, readback, TRANSFER_WRITE);
+        image.cvk::Image::copyTo(primary, readback);
+        primary.use(readback, HOST_READ);
+    }
 
     EXPECT_EQ(primary.states().last(image, 0)->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     EXPECT_EQ(primary.states().last(staging)->scope.access, VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -210,15 +224,15 @@ JVK_TEST(CmdBuffer, begin_resets_the_states) {
     cvk::Image const image{context.core, IMAGE_CONFIG, EXTENT};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
+    auto const first = primary.begin();
     primary.assume(image, UNDEFINED);
     EXPECT_FALSE(primary.states().empty());
 
     // a begin while recording: the pool reset ends the recording
-    primary.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+    auto second = primary.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
     EXPECT_TRUE(primary.recording());
     EXPECT_TRUE(primary.states().empty());
-    primary.end();
+    second.end();
 }
 
 JVK_TEST(CmdBuffer, tracked_copies_are_synchronized) {
@@ -228,12 +242,13 @@ JVK_TEST(CmdBuffer, tracked_copies_are_synchronized) {
     Buffer<uint32_t> const readback{context.core, READBACK_CONFIG, PIXELS};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    primary.assume(image, UNDEFINED);
-    image.copy(primary, staging);
-    image.copyTo(primary, readback);
-    primary.use(readback, HOST_READ);
-    primary.end();
+    {
+        auto const recording = primary.begin();
+        primary.assume(image, UNDEFINED);
+        image.copy(primary, staging);
+        image.copyTo(primary, readback);
+        primary.use(readback, HOST_READ);
+    }
 
     auto const last = primary.states().last(image, 0);
     ASSERT_TRUE(last.has_value());
@@ -251,12 +266,13 @@ JVK_TEST(CmdBuffer, submit_twice_without_a_new_recording) {
     Buffer<uint32_t> const readback{context.core, READBACK_CONFIG, PIXELS};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    primary.assume(image, UNDEFINED);
-    image.copy(primary, staging);
-    image.copyTo(primary, readback);
-    primary.use(readback, HOST_READ);
-    primary.end();
+    {
+        auto const recording = primary.begin();
+        primary.assume(image, UNDEFINED);
+        image.copy(primary, staging);
+        image.copyTo(primary, readback);
+        primary.use(readback, HOST_READ);
+    }
 
     test::submit_and_wait(context, primary);
     test::submit_and_wait(context, primary);
@@ -273,19 +289,20 @@ JVK_TEST(CmdBuffer, execute_appends_the_states_of_the_secondaries) {
     SecondaryCmdBuffer second{context.core, test::queue_family(context), cvk::create};
 
     // the secondaries do not know the image: their accesses are first uses
-    first.begin();
+    auto const firstRecording = first.begin();
     image.copy(first, staging);
     ASSERT_TRUE(first.states().first(image, 0).has_value());
     EXPECT_EQ(first.states().first(image, 0)->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
-    second.begin();
+    auto const secondRecording = second.begin();
     image.copyTo(second, readback);
 
-    primary.begin();
-    primary.assume(image, UNDEFINED);
-    primary.execute({first, second});
-    primary.use(readback, HOST_READ);
-    primary.end();
+    {
+        auto const recording = primary.begin();
+        primary.assume(image, UNDEFINED);
+        primary.execute({first, second});
+        primary.use(readback, HOST_READ);
+    }
 
     EXPECT_FALSE(first.recording());
     EXPECT_FALSE(second.recording());
@@ -304,32 +321,33 @@ JVK_TEST(CmdBuffer, begin_rendering_records_the_attachments) {
     cvk::Buffer<uint32_t> const readback{context.core, READBACK_CONFIG, PIXELS};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    primary.assume(image, UNDEFINED);
-    auto const rendering = primary.beginRendering(
-        {
-            .colorAttachments = {
-                cvk::RenderingAttachment{
-                    .view = view,
-                    .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-                    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-                    .clearValue = {.color = {.float32 = {1.f, 0.f, 0.f, 1.f}}},
+    {
+        auto const recording = primary.begin();
+        primary.assume(image, UNDEFINED);
+        auto const rendering = primary.beginRendering(
+            {
+                .colorAttachments = {
+                    cvk::RenderingAttachment{
+                        .view = view,
+                        .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                        .clearValue = {.color = {.float32 = {1.f, 0.f, 0.f, 1.f}}},
+                    },
                 },
-            },
-        }
-    );
-    primary.endRendering();
+            }
+        );
+        primary.endRendering();
 
-    auto const last = primary.states().last(image, 0);
-    ASSERT_TRUE(last.has_value());
-    EXPECT_EQ(last->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    EXPECT_EQ(last->scope.stages, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
-    EXPECT_EQ(last->scope.access, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        auto const last = primary.states().last(image, 0);
+        ASSERT_TRUE(last.has_value());
+        EXPECT_EQ(last->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        EXPECT_EQ(last->scope.stages, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
+        EXPECT_EQ(last->scope.access, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 
-    image.copyTo(primary, readback);
-    primary.use(readback, HOST_READ);
-    primary.end();
+        image.copyTo(primary, readback);
+        primary.use(readback, HOST_READ);
+    }
 
     test::submit_and_wait(context, primary);
 
@@ -342,21 +360,22 @@ JVK_TEST(CmdBuffer, rendering_scope_ends_the_rendering_at_its_end) {
     test::Context const context{};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
     {
-        auto const rendering = primary.beginRendering({.area = AREA});
-        EXPECT_NE(primary.rendering(), nullptr);
-    }
-    EXPECT_EQ(primary.rendering(), nullptr);
+        auto const recording = primary.begin();
+        {
+            auto const rendering = primary.beginRendering({.area = AREA});
+            EXPECT_NE(primary.rendering(), nullptr);
+        }
+        EXPECT_EQ(primary.rendering(), nullptr);
 
-    // an exception ends it too
-    try {
-        auto const rendering = primary.beginRendering({.area = AREA});
-        throw test_exception{};
+        // an exception ends it too
+        try {
+            auto const rendering = primary.beginRendering({.area = AREA});
+            throw test_exception{};
+        }
+        catch(test_exception const&) {}
+        EXPECT_EQ(primary.rendering(), nullptr);
     }
-    catch(test_exception const&) {}
-    EXPECT_EQ(primary.rendering(), nullptr);
-    primary.end();
 
     test::submit_and_wait(context, primary);
 }
@@ -366,28 +385,127 @@ JVK_TEST(CmdBuffer, rendering_scope_does_nothing_after_an_end_or_a_move) {
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
     // a second end fails its check
-    primary.begin();
     {
-        auto rendering = primary.beginRendering({.area = AREA});
-        rendering.end();
+        auto const recording = primary.begin();
+        {
+            auto rendering = primary.beginRendering({.area = AREA});
+            rendering.end();
+            EXPECT_EQ(primary.rendering(), nullptr);
+        }
+
+        // ended by the command buffer: the rendering is not open at the end
+        {
+            auto const rendering = primary.beginRendering({.area = AREA});
+            primary.endRendering();
+        }
+
+        // the moved-from scope does nothing
+        {
+            auto rendering = primary.beginRendering({.area = AREA});
+            auto const moved = std::move(rendering);
+        }
         EXPECT_EQ(primary.rendering(), nullptr);
     }
 
-    // ended by the command buffer: the rendering is not open at the end
+    test::submit_and_wait(context, primary);
+}
+
+JVK_TEST(CmdBuffer, recording_scope_ends_the_recording_at_its_end) {
+    test::Context const context{};
+    PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
+
     {
-        auto const rendering = primary.beginRendering({.area = AREA});
-        primary.endRendering();
+        auto const recording = primary.begin();
+        EXPECT_TRUE(recording->recording());
+        EXPECT_EQ(&*recording, &primary);
+    }
+    EXPECT_FALSE(primary.recording());
+
+    // an exception ends it too
+    try {
+        auto const recording = primary.begin();
+        throw test_exception{};
+    }
+    catch(test_exception const&) {}
+    EXPECT_FALSE(primary.recording());
+
+    test::submit_and_wait(context, primary);
+}
+
+JVK_TEST(CmdBuffer, recording_scope_does_nothing_after_an_end_or_a_move) {
+    test::Context const context{};
+    PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
+
+    // a second end fails its check
+    {
+        auto recording = primary.begin();
+        recording.end();
+        EXPECT_FALSE(primary.recording());
     }
 
-    // the moved-from scope does nothing
+    // ended by the command buffer: the recording is not open at the end
     {
-        auto rendering = primary.beginRendering({.area = AREA});
-        auto const moved = std::move(rendering);
+        auto const recording = primary.begin();
+        primary.end();
     }
-    EXPECT_EQ(primary.rendering(), nullptr);
+
+    // the moved-to scope ends the recording, the moved-from scope does nothing after it
+    {
+        auto recording = primary.begin();
+        { auto const moved = std::move(recording); }
+        EXPECT_FALSE(primary.recording());
+        primary.begin().release();
+    }
+    EXPECT_TRUE(primary.recording());
     primary.end();
 
     test::submit_and_wait(context, primary);
+}
+
+JVK_TEST(CmdBuffer, released_recording_scope_does_not_end_the_recording) {
+    test::Context const context{};
+    PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
+
+    {
+        auto recording = primary.begin();
+        recording.release();
+    }
+    EXPECT_TRUE(primary.recording());
+    primary.end();
+
+    test::submit_and_wait(context, primary);
+}
+
+JVK_TEST(CmdBuffer, execute_ends_the_secondary_before_its_scope) {
+    test::Context const context{};
+    PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
+    SecondaryCmdBuffer secondary{context.core, test::queue_family(context), cvk::create};
+
+    {
+        auto const secondaryRecording = secondary.begin();
+        auto const recording = primary.begin();
+        primary.execute(secondary);
+        EXPECT_FALSE(secondary.recording());
+    }
+    EXPECT_FALSE(secondary.recording());
+
+    test::submit_and_wait(context, primary);
+}
+
+JVK_TEST(CmdBuffer, failed_end_at_the_scope_end_leaves_the_buffer_invalid) {
+    test::Context const context{};
+    PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
+
+    // the core reads the device table at each call
+    cvk::Core const& vkCore = context.core;
+    auto* const table = const_cast<VolkDeviceTable*>(vkCore.functions());
+    realEndCommandBuffer = std::exchange(table->vkEndCommandBuffer, failing_end);
+    { auto const recording = primary.begin(); }
+    table->vkEndCommandBuffer = realEndCommandBuffer;
+
+    cvk::PrimaryCmdBuffer const& vk = primary;
+    EXPECT_TRUE(vk.invalid());
+    EXPECT_THROW(test::submit_and_wait(context, primary), cvk::cvk_exception);
 }
 
 JVK_TEST(CmdBuffer, use_inside_a_rendering_records_a_local_read_barrier) {
@@ -397,26 +515,28 @@ JVK_TEST(CmdBuffer, use_inside_a_rendering_records_a_local_read_barrier) {
     LocalRead const localRead{context};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    primary.assume(localRead.image, UNDEFINED);
-    auto const rendering = primary.beginRendering(localRead.renderingInfo());
-    // a write of the attachment, then a read through the input attachment: by region barrier, no layout change
-    primary.use(localRead.image, LOCAL_INPUT_READ);
-    EXPECT_EQ(
-        primary.states().last(localRead.image, 0)->scope.access,
-        VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT
-    );
-    primary.endRendering();
+    {
+        auto const recording = primary.begin();
+        primary.assume(localRead.image, UNDEFINED);
+        auto const rendering = primary.beginRendering(localRead.renderingInfo());
+        // a write of the attachment, then a read through the input attachment: by region barrier,
+        // no layout change
+        primary.use(localRead.image, LOCAL_INPUT_READ);
+        EXPECT_EQ(
+            primary.states().last(localRead.image, 0)->scope.access,
+            VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT
+        );
+        primary.endRendering();
 
-    // the end adds the store of the attachment
-    auto const last = primary.states().last(localRead.image, 0);
-    ASSERT_TRUE(last.has_value());
-    EXPECT_EQ(last->layout, VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR);
-    EXPECT_EQ(
-        last->scope.access,
-        VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-    );
-    primary.end();
+        // the end adds the store of the attachment
+        auto const last = primary.states().last(localRead.image, 0);
+        ASSERT_TRUE(last.has_value());
+        EXPECT_EQ(last->layout, VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR);
+        EXPECT_EQ(
+            last->scope.access,
+            VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+        );
+    }
 
     test::submit_and_wait(context, primary);
 }
@@ -430,17 +550,18 @@ JVK_TEST(CmdBuffer, copy_after_a_rendering_with_a_local_read) {
     Buffer<uint32_t> const readback{context.core, READBACK_CONFIG, PIXELS};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    primary.assume(localRead.image, UNDEFINED);
-    auto const rendering = primary.beginRendering(localRead.renderingInfo());
-    primary.use(localRead.image, LOCAL_INPUT_READ);
-    primary.endRendering();
+    {
+        auto const recording = primary.begin();
+        primary.assume(localRead.image, UNDEFINED);
+        auto const rendering = primary.beginRendering(localRead.renderingInfo());
+        primary.use(localRead.image, LOCAL_INPUT_READ);
+        primary.endRendering();
 
-    // read after the store, then write after the read
-    localRead.image.copyTo(primary, readback);
-    localRead.image.copy(primary, staging);
-    primary.use(readback, HOST_READ);
-    primary.end();
+        // read after the store, then write after the read
+        localRead.image.copyTo(primary, readback);
+        localRead.image.copy(primary, staging);
+        primary.use(readback, HOST_READ);
+    }
 
     test::submit_and_wait(context, primary);
 
@@ -458,32 +579,33 @@ JVK_TEST(CmdBuffer, continuing_secondary_records_a_local_read_barrier) {
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
     SecondaryCmdBuffer secondary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    primary.assume(localRead.image, UNDEFINED);
-    auto const rendering = primary.beginRendering(
-        localRead.renderingInfo(VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT)
-    );
+    {
+        auto const recording = primary.begin();
+        primary.assume(localRead.image, UNDEFINED);
+        auto const rendering = primary.beginRendering(
+            localRead.renderingInfo(VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT)
+        );
 
-    secondary.begin(primary.inheritance());
-    EXPECT_TRUE(secondary.insideRendering());
-    // the secondary does not know the attachment write of the primary
-    secondary.assume(
-        localRead.image,
-        {
-            .layout = VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR,
-            .scope = {
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-            },
-        }
-    );
-    secondary.use(localRead.image, LOCAL_INPUT_READ);
+        auto const secondaryRecording = secondary.begin(primary.inheritance());
+        EXPECT_TRUE(secondary.insideRendering());
+        // the secondary does not know the attachment write of the primary
+        secondary.assume(
+            localRead.image,
+            {
+                .layout = VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR,
+                .scope = {
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                },
+            }
+        );
+        secondary.use(localRead.image, LOCAL_INPUT_READ);
 
-    primary.execute(secondary);
-    primary.endRendering();
-    localRead.image.copyTo(primary, readback);
-    primary.use(readback, HOST_READ);
-    primary.end();
+        primary.execute(secondary);
+        primary.endRendering();
+        localRead.image.copyTo(primary, readback);
+        primary.use(readback, HOST_READ);
+    }
 
     test::submit_and_wait(context, primary);
 
@@ -507,12 +629,13 @@ JVK_TEST(CmdBuffer, bind_records_the_buffer_access) {
     };
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    vertices.copy(primary, staging);
-    indices.copy(primary, staging);
-    primary.bindVertices(0, vertices);
-    primary.bindIndices(indices);
-    primary.end();
+    {
+        auto const recording = primary.begin();
+        vertices.copy(primary, staging);
+        indices.copy(primary, staging);
+        primary.bindVertices(0, vertices);
+        primary.bindIndices(indices);
+    }
 
     EXPECT_EQ(primary.states().last(vertices)->scope.access, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT);
     EXPECT_EQ(primary.states().last(indices)->scope.access, VK_ACCESS_2_INDEX_READ_BIT);
@@ -533,8 +656,7 @@ JVK_TEST(CmdBuffer, converts_to_the_const_cvk_type) {
 JVK_TEST(CmdBuffer, submit_info_takes_the_jvk_buffer) {
     test::Context const context{};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
-    primary.begin();
-    primary.end();
+    primary.begin().end();
 
     cvk::SubmitInfo const info{.cmdBuffers = {primary}};
     ASSERT_EQ(info.cmdBuffers.size(), 1);
@@ -550,21 +672,26 @@ JVK_TEST(CmdBuffer, cvk_function_records_untracked) {
     cvk::Image const image{context.core, IMAGE_CONFIG, EXTENT};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    cvk::Barrier barrier{};
-    barrier.addTransition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED);
-    // cvk::Barrier::execute() takes cvk::BaseCmdBuffer const&
-    barrier.execute(primary);
-    EXPECT_TRUE(primary.states().empty());
+    {
+        auto const recording = primary.begin();
+        cvk::Barrier barrier{};
+        barrier.addTransition(
+            image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_UNDEFINED
+        );
+        // cvk::Barrier::execute() takes cvk::BaseCmdBuffer const&
+        barrier.execute(primary);
+        EXPECT_TRUE(primary.states().empty());
 
-    primary.assume(
-        image,
-        {
-            .layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            .scope = {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT},
-        }
-    );
-    primary.end();
+        primary.assume(
+            image,
+            {
+                .layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .scope = {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT},
+            }
+        );
+    }
 
     EXPECT_EQ(primary.states().last(image, 0)->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     test::submit_and_wait(context, primary);
@@ -576,8 +703,7 @@ JVK_TEST(CmdBuffer, move_keeps_the_pool) {
     auto const vkBuffer = primary.get();
 
     PrimaryCmdBuffer moved{std::move(primary)};
-    moved.begin();
-    moved.end();
+    moved.begin().end();
 
     EXPECT_EQ(moved.get(), vkBuffer);
 
@@ -619,9 +745,10 @@ JVK_TEST(CmdBuffer, destroy_drops_the_states) {
     cvk::Image const image{context.core, IMAGE_CONFIG, EXTENT};
     PrimaryCmdBuffer primary{context.core, test::queue_family(context), cvk::create};
 
-    primary.begin();
-    primary.assume(image, UNDEFINED);
-    primary.end();
+    {
+        auto const recording = primary.begin();
+        primary.assume(image, UNDEFINED);
+    }
     ASSERT_FALSE(primary.states().empty());
 
     primary.destroy();
@@ -638,9 +765,10 @@ JVK_TEST(CmdBuffer, release_and_wrap) {
     auto const vkBuffer = primary.get();
     auto const vkPool = primary.pool().get();
 
-    primary.begin();
-    primary.assume(image, UNDEFINED);
-    primary.end();
+    {
+        auto const recording = primary.begin();
+        primary.assume(image, UNDEFINED);
+    }
 
     auto const state = primary.release();
     EXPECT_FALSE(primary.created());
@@ -656,8 +784,7 @@ JVK_TEST(CmdBuffer, release_and_wrap) {
     EXPECT_TRUE(wrapped.states().empty());
 
     // the wrapped command buffer records and submits
-    wrapped.begin();
-    wrapped.end();
+    wrapped.begin().end();
     test::submit_and_wait(context, wrapped);
 }
 

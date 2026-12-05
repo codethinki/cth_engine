@@ -155,6 +155,8 @@ public:
      * @pre the waits and the binary signals live until the end of the task, unchanged
      * @throws cvk::vk_result_exception result of `vkQueueSubmit2()`
      * @throws cvk::vk_result_exception result of `vkCreateCommandPool()` or `vkAllocateCommandBuffers()`
+     * @throws cvk::cvk_exception reason: the end of the transfer command buffer failed, see
+     *  `cvk::BaseCmdBuffer::invalid()`
      */
     [[nodiscard]] cth::co::executor_task<SemaphoreSubmitInfo> transfer(
         cvk::Barrier barriers,

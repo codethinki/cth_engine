@@ -113,18 +113,16 @@ std::pair<bool, bool> StageSlot::recordBarriers(cvk::Barrier const& prologueBarr
     // off the strand: the prologue and the epilogue belong to the submission of the slot
     bool const withPrologue = !prologueBarriers.empty();
     if(withPrologue) {
-        prologue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        auto const recording = prologue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
         prologueBarriers.execute(prologue);
-        prologue.end();
     }
 
     bool const withEpilogue = !epilogueBarriers.empty() || !presentReleases.empty();
     if(withEpilogue) {
-        epilogue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        auto const recording = epilogue.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
         // two executes: two barriers of one image in one execute have no order
         epilogueBarriers.execute(epilogue);
         presentReleases.execute(epilogue);
-        epilogue.end();
     }
     return {withPrologue, withEpilogue};
 }
@@ -158,7 +156,8 @@ std::pair<dev::RetainedResources, Stasis::pos> Stage::takeRetained() {
 scoped_submit Stage::begin() {
     debug_check_unsubmitted(*this);
 
-    _stageSlot->primary.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+    // the submit or the skip ends the primary, see scoped_submit
+    _stageSlot->primary.begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT).release();
 
     cvk::PrimaryCmdBuffer const& vk = _stageSlot->primary;
     auto const [resourceHeapPtr, samplerHeapPtr] = _stageSlot->heaps;
@@ -170,16 +169,14 @@ scoped_submit Stage::begin() {
     return scoped_submit{*this};
 }
 
-SecondaryCmdBuffer& Stage::beginSecondary(
+scoped_secondary_recording Stage::beginSecondary(
     size_t secondaryIdx,
     std::optional<Inheritance> const& inheritanceOpt
 ) {
     auto& secondary = this->secondary(secondaryIdx);
     if(inheritanceOpt.has_value())
-        secondary.begin(*inheritanceOpt, 0, _stageSlot->heaps);
-    else
-        secondary.begin(0, _stageSlot->heaps);
-    return secondary;
+        return secondary.begin(*inheritanceOpt, 0, _stageSlot->heaps);
+    return secondary.begin(0, _stageSlot->heaps);
 }
 
 SecondaryCmdBuffer& Stage::secondary(size_t secondaryIdx) {
