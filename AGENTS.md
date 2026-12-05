@@ -59,8 +59,7 @@ ctest --test-dir out/build/gcc_release --output-on-failure
 - `VCPKG_ROOT` must point at vcpkg.
 - `glslc` and the validation layers come from the Vulkan SDK (Windows) or the system packages (Linux), not from
   vcpkg.
-- `doxygen` in the repository root checks the docs (`Doxyfile`, output in `out/doxygen`). A change adds no doxygen
-  warning.
+- `doxygen` in the repository root checks the docs (`Doxyfile`, output in `out/doxygen`). It gives no warning.
 
 ## Code style
 
