@@ -476,7 +476,7 @@ TIMGUI_TEST(Imgui, texture_draws_an_image_of_the_heap) {
 TIMGUI_TEST(Frame, passes_the_extent_and_the_first_delta_time) {
     TIMGUI_SKIP_WITHOUT_DISPLAY();
     test::Context context{};
-    cgfw::Window window{test::window_config(), cgfw::create};
+    cgfw::Window window{test::window_config(), test::cgfw_context()};
     Imgui imgui{context.core, window, {.colorFormat = VK_FORMAT_R8G8B8A8_UNORM}};
 
     window.pollEvents();
@@ -495,7 +495,7 @@ TIMGUI_TEST(Frame, passes_the_extent_and_the_first_delta_time) {
 TIMGUI_TEST(Frame, next_frame_passes_the_time_since_the_last) {
     TIMGUI_SKIP_WITHOUT_DISPLAY();
     test::Context context{};
-    cgfw::Window window{test::window_config(), cgfw::create};
+    cgfw::Window window{test::window_config(), test::cgfw_context()};
     Imgui imgui{context.core, window, {.colorFormat = VK_FORMAT_R8G8B8A8_UNORM}};
 
     window.pollEvents();
@@ -510,7 +510,7 @@ TIMGUI_TEST(Frame, next_frame_passes_the_time_since_the_last) {
 TIMGUI_TEST(Frame, destructor_without_render_ends_the_frame) {
     TIMGUI_SKIP_WITHOUT_DISPLAY();
     test::Context context{};
-    cgfw::Window window{test::window_config(), cgfw::create};
+    cgfw::Window window{test::window_config(), test::cgfw_context()};
     Imgui imgui{context.core, window, {.colorFormat = VK_FORMAT_R8G8B8A8_UNORM}};
 
     window.pollEvents();

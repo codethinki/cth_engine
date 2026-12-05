@@ -2,7 +2,6 @@
 
 #include "cgfw/utility/exception.hpp"
 #include "window/rgfw_event.hpp"
-#include "window/rgfw_info.h"
 
 #include "cvk/base/instance.hpp"
 #include "cvk/utility/format.hpp"
@@ -45,7 +44,9 @@ Window::Window(Config config) : _config{std::move(config)} {}
 
 Window::Window(Config config, State const& state) : Window{std::move(config)} { wrap(state); }
 
-Window::Window(Config config, create_t) : Window{std::move(config)} { create(); }
+Window::Window(Config config, Context const& context) : Window{std::move(config)} {
+    create(context);
+}
 
 void Window::wrap(State const& state) {
     optDestroy();
@@ -53,23 +54,10 @@ void Window::wrap(State const& state) {
     _handle.reset(state.rgfwWindow.get());
 }
 
-void Window::create() {
+// the context only proves that RGFW is initialized, the window keeps no reference
+void Window::create(Context const&) {
     Config::debug_check(_config);
     optDestroy();
-
-    // RGFW_initVulkan: RGFW_window_createSurface_Vulkan() needs the Vulkan library of RGFW
-    if(RGFW_getInfo() == nullptr) {
-        auto const initResult = RGFW_init(nullptr, RGFW_initVulkan);
-        CGFW_STABLE_THROW(
-            initResult < 0,
-            "failed to initialize RGFW for the window {}, e.g. no display, got {}",
-            _config.title,
-            initResult
-        ) { forget(); }
-
-        // the queue holds the events between two pollEvents(), also the first ones of a window
-        RGFW_setQueueEvents(RGFW_TRUE);
-    }
 
     auto* const rgfwWindow = RGFW_createWindow(
         _config.title.c_str(),
@@ -80,7 +68,6 @@ void Window::create() {
         static_cast<RGFW_windowFlags>(_config.flags)
     );
     CGFW_STABLE_THROW(rgfwWindow == nullptr, "failed to create the window {}", _config.title) {
-        deinitWithoutWindows();
         forget();
     }
 
@@ -173,17 +160,9 @@ native_window Window::nativeWindow() const {
 #endif
 }
 
-void Window::destroy(RGFW_window& rgfwWindow) {
-    RGFW_window_close(&rgfwWindow);
-    deinitWithoutWindows();
-}
+void Window::destroy(RGFW_window& rgfwWindow) { RGFW_window_close(&rgfwWindow); }
 
 void Window::forget() { _events.clear(); }
-
-void Window::deinitWithoutWindows() {
-    if(RGFW_getInfo() != nullptr && cgfw_rgfw_window_count() == 0)
-        RGFW_deinit();
-}
 
 std::vector<std::string> instance_extensions() {
     size_t count = 0;
