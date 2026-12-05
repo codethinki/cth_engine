@@ -35,6 +35,7 @@ public:
      * @pre `created()`
      * @pre the command buffers ended their recording
      * @pre the semaphores and the fence are created, the fence is unsignaled
+     * @throws cvk::cvk_exception reason: a command buffer is `BaseCmdBuffer::invalid()`
      * @throws cvk::vk_result_exception result of `vkQueueSubmit2()`
      */
     void submit(std::span<SubmitInfo const> infos, Fence const* fencePtr = nullptr) const;
